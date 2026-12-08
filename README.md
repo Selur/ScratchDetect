@@ -75,6 +75,8 @@ print(p['ScratchCount'], p.get('ScratchSegments'))
 | `scenecut` | int | 4 | temporal: detections that start and end within this many frames of scene cuts are rejected; -1 = off |
 | `ecr` | float | 0.6 | built-in scene cut detection (edge change ratio) threshold; used where the frames carry no `_SceneChangePrev`/`_SceneChangeNext` |
 | `maskpad` | int | 1 | mask: pixels added on both sides of the estimated scratch width |
+| `maskmode` | int | 0 | mask: 0 = band of the estimated scratch width; 1 = only the scratch pixels inside a band around each scratch (block-wise threshold against a Gaussian-weighted local mean, after Liu, Liu, Yan, Heritage Science 12:5, 2024) |
+| `maskthr` | float | 5 | `maskmode=1`: a pixel belongs to the scratch if it is darker (light scratches: brighter) than the local block mean by more than this (8-bit grey levels) |
 | `opt` | int | -1 | instruction set: -1 = best available, 0 = C, 1 = SSE2, 2 = SSE4.1, 3 = AVX, 4 = AVX2, 5 = NEON (arm64); all give the same results |
 
 ## Frame properties

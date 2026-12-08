@@ -11,6 +11,7 @@
 #include "core/analysis.hpp"
 #include "core/kernels.hpp"
 #include "core/render.hpp"
+#include "core/spatial.hpp"
 #include "params.hpp"
 #include "props.hpp"
 #include "version.hpp"
@@ -21,7 +22,7 @@ namespace {
 
 const char* const kSignature =
     "c[mode]i[tradius]i[eps]f[smed]f[savg]f[kappa]f[box]i[maxangle]f[minlen]f[exclusion]i[mthresh]f[tmaxangle]f"
-    "[scenecut]i[ecr]f[maskpad]i[opt]i";
+    "[scenecut]i[ecr]f[maskpad]i[maskmode]i[maskthr]f[opt]i";
 
 // Source frames of one request, fetched on first use (frames already analysed are not fetched again).
 class AvsSource : public FrameSource {
@@ -83,6 +84,17 @@ class ScratchDetectAvs : public GenericVideoFilter {
     AvsSource source(child, planes_, f_.planes, env);
     const Segments segs = analysis_->process(n, source);
     PVideoFrame src = source.frame(n);
+    std::vector<double> grey;
+    if (p_.maskmode == 1) {
+      ConstPlanes in;
+      for (int i = 0; i < f_.planes; i++) {
+        in.ptr[i] = src->GetReadPtr(planes_[i]);
+        in.stride[i] = src->GetPitch(planes_[i]);
+      }
+      grey = greyImage(f_, in);
+    }
+    const std::vector<uint8_t> mask =
+        buildMask(f_, segs, MaskOptions{p_.maskpad, p_.maskmode, p_.maskthr}, grey.empty() ? nullptr : &grey);
 
     PVideoFrame dst;
     if (p_.mode == 0) {
@@ -105,7 +117,7 @@ class ScratchDetectAvs : public GenericVideoFilter {
         out.stride[i] = dst->GetPitch(planes_[i]);
       }
       if (p_.mode == 0) {
-        renderMask(f_, segs, p_.maskpad, out);
+        renderMask(f_, mask, out);
       } else {
         renderMark(f_, segs, out);
       }
@@ -115,7 +127,7 @@ class ScratchDetectAvs : public GenericVideoFilter {
     AVSMap* props = env->getFramePropsRW(dst);
     env->propSetInt(props, kPropCount, v.count, PROPAPPENDMODE_REPLACE);
     env->propSetInt(props, kPropRejected, v.rejected, PROPAPPENDMODE_REPLACE);
-    env->propSetFloat(props, kPropCoverage, coverage(f_, segs, p_.maskpad), PROPAPPENDMODE_REPLACE);
+    env->propSetFloat(props, kPropCoverage, coverage(mask), PROPAPPENDMODE_REPLACE);
     env->propDeleteKey(props, kPropSegments);
     if (!v.segments.empty())
       env->propSetFloatArray(props, kPropSegments, v.segments.data(), int(v.segments.size()));

@@ -33,6 +33,8 @@ struct Params {
   int scenecut = 4;        // temporal: scene cut rule distance in frames, -1 = no rule
   double ecr = 0.6;        // built-in scene cut detector: edge change ratio threshold
   int maskpad = 1;         // mask: horizontal padding around the estimated scratch width (pixels)
+  int maskmode = 0;        // mask: 0 = band of the estimated width, 1 = only the scratch pixels inside the band
+  double maskthr = 5.0;    // maskmode 1: minimum distance of a scratch pixel beyond the block mean (8-bit levels)
   int opt = -1;            // -1 = best, 0 = C, 1 = SSE2, 2 = SSE4.1, 3 = AVX, 4 = AVX2, 5 = NEON
 };
 
@@ -53,6 +55,8 @@ inline Params buildParams(const Args& a) {
   p.scenecut = a.i("scenecut", p.scenecut);
   p.ecr = a.f("ecr", p.ecr);
   p.maskpad = a.i("maskpad", p.maskpad);
+  p.maskmode = a.i("maskmode", p.maskmode);
+  p.maskthr = a.f("maskthr", p.maskthr);
   p.opt = a.i("opt", p.opt);
 
   auto bad = [](const std::string& m) { throw std::runtime_error("ScratchDetect: " + m); };
@@ -71,6 +75,8 @@ inline Params buildParams(const Args& a) {
   if (p.scenecut < -1 || p.scenecut > 100) bad("scenecut must be between -1..100.");
   if (!(p.ecr > 0.0 && p.ecr <= 1.0)) bad("ecr must be greater than 0 and at most 1.");
   if (p.maskpad < 0 || p.maskpad > 50) bad("maskpad must be between 0..50.");
+  if (p.maskmode < 0 || p.maskmode > 1) bad("maskmode must be 0 or 1.");
+  if (!(p.maskthr >= -255.0 && p.maskthr <= 255.0)) bad("maskthr must be between -255..255.");
   if (p.opt < -1 || p.opt > 5) bad("opt must be between -1..5.");
   return p;
 }

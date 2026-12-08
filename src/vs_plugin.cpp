@@ -10,6 +10,7 @@
 #include "VapourSynth4.h"
 #include "core/analysis.hpp"
 #include "core/render.hpp"
+#include "core/spatial.hpp"
 #include "params.hpp"
 #include "props.hpp"
 #include "version.hpp"
@@ -115,6 +116,17 @@ const VSFrame* VS_CC getFrame(int n, int reason, void* instance, void** frameDat
     return nullptr;
   }
   const VSFrame* src = vsapi->addFrameRef(source.frame(n));
+  std::vector<double> grey;
+  if (d->p.maskmode == 1) {
+    ConstPlanes in;
+    for (int i = 0; i < d->f.planes; i++) {
+      in.ptr[i] = vsapi->getReadPtr(src, i);
+      in.stride[i] = vsapi->getStride(src, i);
+    }
+    grey = greyImage(d->f, in);
+  }
+  const std::vector<uint8_t> mask =
+      buildMask(d->f, segs, MaskOptions{d->p.maskpad, d->p.maskmode, d->p.maskthr}, grey.empty() ? nullptr : &grey);
 
   VSFrame* dst;
   if (d->p.mode == 0) {
@@ -129,7 +141,7 @@ const VSFrame* VS_CC getFrame(int n, int reason, void* instance, void** frameDat
       out.stride[i] = vsapi->getStride(dst, i);
     }
     if (d->p.mode == 0) {
-      renderMask(d->f, segs, d->p.maskpad, out);
+      renderMask(d->f, mask, out);
     } else {
       renderMark(d->f, segs, out);
     }
@@ -139,7 +151,7 @@ const VSFrame* VS_CC getFrame(int n, int reason, void* instance, void** frameDat
   VSMap* props = vsapi->getFramePropertiesRW(dst);
   vsapi->mapSetInt(props, kPropCount, v.count, maReplace);
   vsapi->mapSetInt(props, kPropRejected, v.rejected, maReplace);
-  vsapi->mapSetFloat(props, kPropCoverage, coverage(d->f, segs, d->p.maskpad), maReplace);
+  vsapi->mapSetFloat(props, kPropCoverage, coverage(mask), maReplace);
   vsapi->mapDeleteKey(props, kPropSegments);
   if (!v.segments.empty())
     vsapi->mapSetFloatArray(props, kPropSegments, v.segments.data(), int(v.segments.size()));
@@ -196,7 +208,7 @@ VS_EXTERNAL_API(void) VapourSynthPluginInit2(VSPlugin* plugin, const VSPLUGINAPI
   vspapi->registerFunction("ScratchDetect",
                            "clip:vnode;mode:int:opt;tradius:int:opt;eps:float:opt;smed:float:opt;savg:float:opt;"
                            "kappa:float:opt;box:int:opt;maxangle:float:opt;minlen:float:opt;exclusion:int:opt;"
-                           "mthresh:float:opt;tmaxangle:float:opt;scenecut:int:opt;ecr:float:opt;maskpad:int:opt;"
+                           "mthresh:float:opt;tmaxangle:float:opt;scenecut:int:opt;ecr:float:opt;maskpad:int:opt;maskmode:int:opt;maskthr:float:opt;"
                            "opt:int:opt;",
                            "clip:vnode;", create, nullptr, plugin);
 }

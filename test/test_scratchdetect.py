@@ -100,7 +100,7 @@ def test_invalid():
     src = synthetic(vs.YUV420P8)
     bad = [dict(mode=3), dict(tradius=-1), dict(eps=20.0), dict(smed=0.0), dict(kappa=-1.0), dict(box=1),
            dict(maxangle=50.0), dict(minlen=0.0), dict(exclusion=-1), dict(mthresh=0.0), dict(scenecut=-2),
-           dict(ecr=0.0), dict(maskpad=-1), dict(opt=6)]
+           dict(ecr=0.0), dict(maskpad=-1), dict(maskmode=2), dict(maskthr=300.0), dict(opt=6)]
     for kw in bad:
         try:
             core.scratchdetect.ScratchDetect(src, **kw)
@@ -156,10 +156,11 @@ def test_detection():
 
 def test_mask_and_mark():
     w, h = 320, 240
-    for fmt in (vs.GRAY8, vs.YUV420P10, vs.RGBS):
-        name = vs.core.get_video_format(fmt).name
+    for fmt, maskmode in ((vs.GRAY8, 0), (vs.YUV420P10, 0), (vs.RGBS, 0), (vs.GRAY8, 1), (vs.YUV420P10, 1),
+                          (vs.RGBS, 1)):
+        name = f'{vs.core.get_video_format(fmt).name} maskmode {maskmode}'
         src = synthetic(fmt, w, h, frames=1, scratches=SCRATCHES)
-        with core.scratchdetect.ScratchDetect(src, mode=0, tradius=0, maskpad=1).get_frame(0) as f:
+        with core.scratchdetect.ScratchDetect(src, mode=0, tradius=0, maskpad=1, maskmode=maskmode).get_frame(0) as f:
             m = np.array(f[0])
             peak = 1.0 if f.format.sample_type == vs.FLOAT else (1 << f.format.bits_per_sample) - 1
             segs = segments(f)
