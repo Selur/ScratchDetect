@@ -135,6 +135,42 @@ void run(const KernelTable& c, const KernelTable& k, const char* isa) {
         failures++;
         std::printf("FAIL %s scan (round %d)\n", isa, round);
       }
+      // scan4: four lines with their own offsets, ties, base and slope over the same image, against C scan
+      LineRef lines[4];
+      std::vector<int> offs4[4];
+      std::vector<uint8_t> ties4[4];
+      std::vector<Mark> m1[4][2], m4[4][2];
+      LineRuns r1[4], r4[4];
+      for (int j = 0; j < 4; j++) {
+        const double sl = (r.uniform() - 0.5) * 0.35;
+        offs4[j].resize(size_t(h));
+        ties4[j].resize(size_t(h));
+        for (int y = 0; y < h; y++) {
+          offs4[j][size_t(y)] = int(sl * (y - yc) + (sl * (y - yc) >= 0 ? 0.5 : -0.5));
+          ties4[j][size_t(y)] = r.below(10) == 0;
+        }
+        lines[j] = {offs4[j].data(), ties4[j].data(), r.below(w + 10) - 5, w, h, sl, yc, bT.data(), pT.data()};
+        for (int e = 0; e < 2; e++) {
+          m1[j][e].assign(size_t(h) / 2 + 1, Mark{-1, -1, -1.0});
+          m4[j][e].assign(size_t(h) / 2 + 1, Mark{-2, -2, -2.0});
+        }
+        r1[j] = {m1[j][0].data(), m1[j][1].data(), 0, 0, 0, 0, 0, 0};
+        r4[j] = {m4[j][0].data(), m4[j][1].data(), 0, 0, 0, 0, 0, 0};
+        c.scan(lines[j], r1[j]);
+      }
+      k.scan4(lines, r4);
+      for (int j = 0; j < 4; j++) {
+        const LineRuns &a1 = r1[j], &a4 = r4[j];
+        const bool ok4 = a1.nstarts == a4.nstarts && a1.nends == a4.nends && a1.n == a4.n && a1.y0 == a4.y0 &&
+                         std::memcmp(&a1.pmin, &a4.pmin, sizeof(double)) == 0 &&
+                         std::memcmp(&a1.pmax, &a4.pmax, sizeof(double)) == 0 &&
+                         std::memcmp(a1.starts, a4.starts, sizeof(Mark) * size_t(a1.nstarts)) == 0 &&
+                         std::memcmp(a1.ends, a4.ends, sizeof(Mark) * size_t(a1.nends)) == 0;
+        if (!ok4) {
+          failures++;
+          std::printf("FAIL %s scan4 line %d (round %d)\n", isa, j, round);
+        }
+      }
     }
   }
 }

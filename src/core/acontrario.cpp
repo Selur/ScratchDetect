@@ -242,8 +242,7 @@ std::vector<LineSegment> group(const Grid& g, const GroupingParams& gp, const Ke
 
   std::vector<LineSegment> segs;
   std::vector<Candidate> cand, kept;
-  LineScan scan(g.h);
-  const LineRuns& ls = scan.runs;
+  LineScan scans[4] = {LineScan(g.h), LineScan(g.h), LineScan(g.h), LineScan(g.h)};
   SD_LAP(kProfLines);
   std::vector<uint8_t>& bT = buffer<uint8_t, TagLabelsT>(g.b.size());
   std::vector<double>& pT = buffer<double, TagProbT>(g.p.size());
@@ -253,6 +252,8 @@ std::vector<LineSegment> group(const Grid& g, const GroupingParams& gp, const Ke
       pT[size_t(x) * size_t(g.h) + size_t(y)] = g.p[size_t(y) * size_t(g.w) + size_t(x)];
     }
   SD_LAP(kProfTranspose);
+  // Lines to analyse, in the order of the search (angle, then position).
+  std::vector<std::pair<int, int>> todo;
   for (int ai = 0; ai < na; ai++) {
     for (int xi = 0; xi < nx; xi++) {
       const int a = at(ai, xi);
@@ -267,11 +268,30 @@ std::vector<LineSegment> group(const Grid& g, const GroupingParams& gp, const Ke
             }
         if (!peak) continue;
       }
-      SD_LAP(kProfLines);
-      k.scan(lines.ref(ai, xi, bT, pT), scan.runs);
-      SD_LAP(kProfGather);
+      todo.emplace_back(ai, xi);
+    }
+  }
+  SD_LAP(kProfLines);
+  // Scanned four at a time (independent running sums overlap), then evaluated in the same order as one by one.
+  for (size_t q0 = 0; q0 < todo.size(); q0 += 4) {
+    const size_t nb = std::min<size_t>(4, todo.size() - q0);
+    if (nb == 4) {
+      LineRef refs[4];
+      LineRuns runs[4];
+      for (size_t j = 0; j < 4; j++) {
+        refs[j] = lines.ref(todo[q0 + j].first, todo[q0 + j].second, bT, pT);
+        runs[j] = scans[j].runs;
+      }
+      k.scan4(refs, runs);
+      for (size_t j = 0; j < 4; j++) scans[j].runs = runs[j];
+    } else {
+      for (size_t j = 0; j < nb; j++) k.scan(lines.ref(todo[q0 + j].first, todo[q0 + j].second, bT, pT), scans[j].runs);
+    }
+    SD_LAP(kProfGather);
+    for (size_t j = 0; j < nb; j++) {
+      const int ai = todo[q0 + j].first, xi = todo[q0 + j].second;
+      const LineRuns& ls = scans[j].runs;
       maximalOnLine(ls, logNtests, gp.logEps, gp.minlen, cand, kept);
-      SD_LAP(kProfMaximal);
       for (const Candidate& c : kept) {
         LineSegment s;
         for (int q = c.i; q <= c.j; q++) {
@@ -283,6 +303,7 @@ std::vector<LineSegment> group(const Grid& g, const GroupingParams& gp, const Ke
         segs.push_back(std::move(s));
       }
     }
+    SD_LAP(kProfMaximal);
   }
   SD_LAP(kProfLines);
   std::vector<LineSegment> out = exclude(segs, g, logNtests, gp);

@@ -73,6 +73,86 @@ void scan(const LineRef& l, LineRuns& out) {
   out.pmax = pmax;
 }
 
+// State of one line in scan4: the same steps as scan, kept in locals so that four lines can be interleaved.
+struct ScanState {
+  const int* offs;
+  const uint8_t* ties;
+  const uint8_t* bT;
+  const double* pT;
+  Mark* starts;
+  Mark* ends;
+  int base, w, h;
+  double slope, yc;
+  double pmin, pmax, cp;
+  int ck, prev, n, nstarts, nends, y0;
+};
+
+inline ScanState scanStart(const LineRef& l, const LineRuns& out) {
+  ScanState s;
+  s.offs = l.offs;
+  s.ties = l.ties;
+  s.bT = l.bT;
+  s.pT = l.pT;
+  s.starts = out.starts;
+  s.ends = out.ends;
+  s.base = l.base;
+  s.w = l.w;
+  s.h = l.h;
+  s.slope = l.slope;
+  s.yc = l.yc;
+  s.pmin = 1.0;
+  s.pmax = 0.0;
+  s.cp = 0.0;
+  s.ck = s.prev = s.n = s.nstarts = s.nends = 0;
+  s.y0 = -1;
+  return s;
+}
+
+inline void scanRow(ScanState& s, int y) {
+  const int x = s.ties[y] ? int(std::nearbyint(double(s.base) + s.slope * (double(y) - s.yc))) : s.base + s.offs[y];
+  if (unsigned(x) >= unsigned(s.w)) return;
+  if (s.y0 < 0) s.y0 = y;
+  const size_t o = size_t(x) * size_t(s.h) + size_t(y);
+  const int bv = s.bT[o];
+  const double pv = s.pT[o];
+  if (bv && !s.prev) s.starts[s.nstarts++] = {s.n, s.ck, s.cp};
+  if (!bv && s.prev) s.ends[s.nends++] = {s.n - 1, s.ck, s.cp};
+  s.ck += bv;
+  s.cp += pv;
+  s.pmin = kmin(s.pmin, pv);
+  s.pmax = kmax(s.pmax, pv);
+  s.prev = bv;
+  s.n++;
+}
+
+inline void scanEnd(ScanState& s, LineRuns& out) {
+  if (s.prev) s.ends[s.nends++] = {s.n - 1, s.ck, s.cp};
+  out.nstarts = s.nstarts;
+  out.nends = s.nends;
+  out.n = s.n;
+  out.y0 = s.y0;
+  out.pmin = s.pmin;
+  out.pmax = s.pmax;
+}
+
+// Four lines of one image at once: each line's running sums are serial (the time of scan is the latency of one
+// addition per row), but the four are independent, so they overlap. Same results as scan on each line.
+void scan4(const LineRef* l, LineRuns* out) {
+  ScanState s0 = scanStart(l[0], out[0]), s1 = scanStart(l[1], out[1]), s2 = scanStart(l[2], out[2]),
+            s3 = scanStart(l[3], out[3]);
+  const int h = l[0].h;
+  for (int y = 0; y < h; y++) {
+    scanRow(s0, y);
+    scanRow(s1, y);
+    scanRow(s2, y);
+    scanRow(s3, y);
+  }
+  scanEnd(s0, out[0]);
+  scanEnd(s1, out[1]);
+  scanEnd(s2, out[2]);
+  scanEnd(s3, out[3]);
+}
+
 void sobel(const double* r0, const double* r1, const double* r2, uint8_t* o, int xa, int xb, double t2) {
   for (int x = xa; x < xb; x++) {
     const double gx = (r0[x + 1] + 2 * r1[x + 1] + r2[x + 1]) - (r0[x - 1] + 2 * r1[x - 1] + r2[x - 1]);
@@ -104,7 +184,7 @@ void gradRow(const double* up, const double* r, const double* dn, double* gx, do
 }
 
 const KernelTable& table() {
-  static const KernelTable t = {tap3, roundRow, criteria, addRow, scan, sobel, tap5h, tap5v, gradRow};
+  static const KernelTable t = {tap3, roundRow, criteria, addRow, scan, scan4, sobel, tap5h, tap5v, gradRow};
   return t;
 }
 

@@ -70,7 +70,14 @@ int main(int argc, char** argv) {
 
   t0 = now();
   std::vector<Affine> motions;
-  for (int i = 0; i + 1 < n; i++) motions.push_back(estimateMotion(frames[size_t(i)], frames[size_t(i) + 1], w, h, *kt));
+  {  // one pyramid per frame, each serving the pair before and after it (as the analysis does inside a block)
+    MotionPyramid prev = motionPyramid(frames[0], w, h, *kt);
+    for (int i = 0; i + 1 < n; i++) {
+      MotionPyramid next = motionPyramid(frames[size_t(i) + 1], w, h, *kt);
+      motions.push_back(estimateMotion(prev, next, *kt));
+      prev = std::move(next);
+    }
+  }
   report("motion", n - 1, now() - t0);
 
   t0 = now();

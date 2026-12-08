@@ -65,8 +65,16 @@ class Analysis {
   std::vector<double> byteScale(const std::vector<double>& g) const;
   // Without wait, a result another thread is still computing gives nullopt instead of blocking.
   std::optional<Segments> segmentsOf(int t, FrameSource& src, Greys& local, const Pin* pin, bool wait);
-  std::optional<Affine> motionOf(int t, FrameSource& src, Greys& local, const Pin* pin, bool wait);
+  // Motion t -> t+1. A thread that computes it goes on with the following pairs up to last (at most kChain more)
+  // while no other thread has taken them: each pyramid then serves the pairs before and after its frame.
+  std::optional<Affine> motionOf(int t, FrameSource& src, Greys& local, const Pin* pin, bool wait, int last);
+  void chainMotion(int u, int last, MotionPyramid prev, FrameSource& src, Greys& local, const Pin* pin);
+  static constexpr int kChain = 3;
   std::optional<bool> cutBefore(int t, FrameSource& src, Greys& local, const Pin* pin, bool wait);
+
+  // Adds the entry of a result being computed; the oldest entries beyond capacity_ are dropped. Under mutex_.
+  template <typename V>
+  void insert(Cache<V>& c, int key, std::shared_future<V> f);
 
   template <typename V>
   std::optional<V> cached(Cache<V>& c, const std::unordered_map<int, std::shared_future<V>>* pinned, int key,

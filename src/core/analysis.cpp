@@ -63,6 +63,16 @@ std::vector<int> Analysis::prepare(int n, Pin& pin) {
 }
 
 template <typename V>
+void Analysis::insert(Cache<V>& c, int key, std::shared_future<V> f) {
+  c.map.emplace(key, std::move(f));
+  c.order.push_back(key);
+  while (c.order.size() > capacity_) {
+    c.map.erase(c.order.front());  // waiting threads keep their own copy of the future
+    c.order.pop_front();
+  }
+}
+
+template <typename V>
 std::optional<V> Analysis::cached(Cache<V>& c, const std::unordered_map<int, std::shared_future<V>>* pinned, int key,
                                   bool wait, const std::function<V()>& compute) {
   auto take = [wait](const std::shared_future<V>& f) -> std::optional<V> {
@@ -82,12 +92,7 @@ std::optional<V> Analysis::cached(Cache<V>& c, const std::unordered_map<int, std
     lock.unlock();  // wait for the computing thread without holding the lock
     return take(f);
   }
-  c.map.emplace(key, promise.get_future().share());
-  c.order.push_back(key);
-  while (c.order.size() > capacity_) {
-    c.map.erase(c.order.front());  // waiting threads keep their own copy of the future
-    c.order.pop_front();
-  }
+  insert(c, key, promise.get_future().share());
   lock.unlock();
   try {
     SD_PROF(kProfCompute);
@@ -118,11 +123,41 @@ std::optional<Segments> Analysis::segmentsOf(int t, FrameSource& src, Greys& loc
   return cached<Segments>(segs_, pin ? &pin->segs : nullptr, t, wait, [&] { return spatialSegments(grey(t, src, local), f_, p_, *k_); });
 }
 
-std::optional<Affine> Analysis::motionOf(int t, FrameSource& src, Greys& local, const Pin* pin, bool wait) {
-  return cached<Affine>(motion_, pin ? &pin->motion : nullptr, t, wait, [&] {
-    return estimateMotion(byteScale(grey(t, src, local)), byteScale(grey(t + 1, src, local)), f_.width, f_.height,
-                          *k_);
+std::optional<Affine> Analysis::motionOf(int t, FrameSource& src, Greys& local, const Pin* pin, bool wait,
+                                         int last) {
+  MotionPyramid next;  // pyramid of frame t + 1 if this call computed the pair
+  bool computed = false;
+  const std::optional<Affine> m = cached<Affine>(motion_, pin ? &pin->motion : nullptr, t, wait, [&] {
+    computed = true;
+    const MotionPyramid p = motionPyramid(byteScale(grey(t, src, local)), f_.width, f_.height, *k_);
+    next = motionPyramid(byteScale(grey(t + 1, src, local)), f_.width, f_.height, *k_);
+    return estimateMotion(p, next, *k_);
   });
+  // After the result is published: threads waiting for pair t need not wait for the following ones.
+  if (computed) chainMotion(t + 1, std::min(last, t + kChain), std::move(next), src, local, pin);
+  return m;
+}
+
+void Analysis::chainMotion(int u, int last, MotionPyramid prev, FrameSource& src, Greys& local, const Pin* pin) {
+  for (; u <= last; u++) {
+    // A pinned pair was cached when the frames were requested: its frames may not have been fetched.
+    if (pin && pin->motion.count(u)) return;
+    std::promise<Affine> promise;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (motion_.map.count(u)) return;  // cached or taken by another thread
+      insert(motion_, u, promise.get_future().share());
+    }
+    SD_PROF(kProfCompute);
+    try {
+      MotionPyramid next = motionPyramid(byteScale(grey(u + 1, src, local)), f_.width, f_.height, *k_);
+      promise.set_value(estimateMotion(prev, next, *k_));
+      prev = std::move(next);
+    } catch (...) {
+      promise.set_exception(std::current_exception());  // reaches the requests that need this pair
+      return;
+    }
+  }
 }
 
 std::optional<bool> Analysis::cutBefore(int t, FrameSource& src, Greys& local, const Pin* pin, bool wait) {
@@ -198,14 +233,14 @@ Segments Analysis::process(int n, FrameSource& src, const Pin* pin) {
         segsLater.push_back(t);
       }
       if (t == win.hi) continue;
-      if (auto m = motionOf(t, src, local, pin, false)) {
+      if (auto m = motionOf(t, src, local, pin, false, b - 1)) {
         motions[size_t(t - win.lo)] = *m;
       } else {
         motionsLater.push_back(t);
       }
     }
     for (int t : segsLater) segs[size_t(t - win.lo)] = *segmentsOf(t, src, local, pin, true);
-    for (int t : motionsLater) motions[size_t(t - win.lo)] = *motionOf(t, src, local, pin, true);
+    for (int t : motionsLater) motions[size_t(t - win.lo)] = *motionOf(t, src, local, pin, true, b - 1);
   }
   std::vector<const Segments*> ptrs;
   for (const Segments& s : segs) ptrs.push_back(&s);

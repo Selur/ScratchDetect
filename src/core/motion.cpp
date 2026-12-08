@@ -10,11 +10,7 @@ namespace sd {
 
 namespace {
 
-struct Image {
-  int w = 0, h = 0;
-  std::vector<double> v;
-  double at(int x, int y) const { return v[size_t(y) * size_t(w) + size_t(x)]; }
-};
+using Image = MotionImage;
 
 // Binomial 5-tap blur [1 4 6 4 1] / 16, edges replicated, horizontal pass first; with step 2 only the pixels of
 // even rows and columns are computed (the blur of the next pyramid level; same values as blurring everything).
@@ -140,15 +136,21 @@ Affine inverse(const Affine& a) {
   return {i00, i01, -(i00 * a[2] + i01 * a[5]), i10, i11, -(i10 * a[2] + i11 * a[5]), 0, 0, 1};
 }
 
+MotionPyramid motionPyramid(const std::vector<double>& f, int w, int h, const KernelTable& kt) {
+  SD_PROF(kProfPyramid);
+  return pyramid(blur(Image{w, h, f}, kt), kt);
+}
+
 Affine estimateMotion(const std::vector<double>& f1, const std::vector<double>& f2, int w, int h,
                       const KernelTable& kt) {
+  return estimateMotion(motionPyramid(f1, w, h, kt), motionPyramid(f2, w, h, kt), kt);
+}
+
+Affine estimateMotion(const MotionPyramid& p1, const MotionPyramid& p2, const KernelTable& kt) {
   constexpr double kMaxPoints = 65536.0;
   const int iters = 8;
   const double margin = 0.05;
   SD_LAP_START;
-  const std::vector<Image> p1 = pyramid(blur(Image{w, h, f1}, kt), kt);
-  const std::vector<Image> p2 = pyramid(blur(Image{w, h, f2}, kt), kt);
-  SD_LAP(kProfPyramid);
   double theta[6] = {0, 0, 0, 0, 0, 0};  // c1 a1 a2 c2 a3 a4 at the current level's scale
   double beta = 0.0;
   std::vector<double> r, wt, rin;
