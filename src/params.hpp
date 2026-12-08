@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Parameters of ScratchDetect, shared by the AviSynth+ and VapourSynth interfaces.
+#pragma once
+
+#include <cmath>
+#include <stdexcept>
+#include <string>
+
+namespace sd {
+
+// Named argument access of a host.
+class Args {
+ public:
+  virtual ~Args() = default;
+  virtual bool has(const char* name) const = 0;
+  virtual int i(const char* name, int def) const = 0;
+  virtual double f(const char* name, double def) const = 0;
+};
+
+struct Params {
+  int mode = 0;            // 0 = mask, 1 = mark detections on the source, 2 = source unchanged (properties only)
+  int tradius = 25;        // temporal window +-tradius frames; 0 = spatial detection only
+  double eps = 0.0;        // log10 of the NFA threshold (paper: eps = 1)
+  double smed = 3.0;       // c1: minimum difference to the horizontal median (8-bit grey levels)
+  double savg = 20.0;      // c2: maximum difference of the left and right averages (8-bit grey levels)
+  double kappa = 1.5;      // c1 threshold raised to kappa x local mean deviation; 0 = paper
+  int box = 30;            // background model: square side = width / box
+  double maxangle = 10.0;  // maximum deviation of a scratch from vertical (degrees)
+  double minlen = 0.1;     // minimum scratch length: < 1 fraction of the height, >= 1 pixels
+  int exclusion = 3;       // pixels within this distance belong to one scratch only
+  double mthresh = 10.0;   // temporal: reject only if the scene moved at least this far (pixels)
+  double tmaxangle = 5.0;  // temporal: maximum trajectory slope in the x-t map (degrees)
+  int scenecut = 4;        // temporal: scene cut rule distance in frames, -1 = no rule
+  double ecr = 0.6;        // built-in scene cut detector: edge change ratio threshold
+  int maskpad = 1;         // mask: horizontal padding around the estimated scratch width (pixels)
+  int opt = -1;            // -1 = best instruction set, 0 = C
+};
+
+inline Params buildParams(const Args& a) {
+  Params p;
+  p.mode = a.i("mode", p.mode);
+  p.tradius = a.i("tradius", p.tradius);
+  p.eps = a.f("eps", p.eps);
+  p.smed = a.f("smed", p.smed);
+  p.savg = a.f("savg", p.savg);
+  p.kappa = a.f("kappa", p.kappa);
+  p.box = a.i("box", p.box);
+  p.maxangle = a.f("maxangle", p.maxangle);
+  p.minlen = a.f("minlen", p.minlen);
+  p.exclusion = a.i("exclusion", p.exclusion);
+  p.mthresh = a.f("mthresh", p.mthresh);
+  p.tmaxangle = a.f("tmaxangle", p.tmaxangle);
+  p.scenecut = a.i("scenecut", p.scenecut);
+  p.ecr = a.f("ecr", p.ecr);
+  p.maskpad = a.i("maskpad", p.maskpad);
+  p.opt = a.i("opt", p.opt);
+
+  auto bad = [](const std::string& m) { throw std::runtime_error("ScratchDetect: " + m); };
+  if (p.mode < 0 || p.mode > 2) bad("mode must be 0, 1 or 2.");
+  if (p.tradius < 0 || p.tradius > 100) bad("tradius must be between 0..100.");
+  if (!(std::isfinite(p.eps) && p.eps >= -100.0 && p.eps <= 10.0)) bad("eps must be between -100..10 (log10).");
+  if (!(p.smed > 0.0 && p.smed <= 255.0)) bad("smed must be greater than 0 and at most 255.");
+  if (!(p.savg >= 0.0 && p.savg <= 255.0)) bad("savg must be between 0..255.");
+  if (!(p.kappa >= 0.0 && p.kappa <= 10.0)) bad("kappa must be between 0..10.");
+  if (p.box < 2 || p.box > 1000) bad("box must be between 2..1000.");
+  if (!(p.maxangle >= 0.0 && p.maxangle <= 45.0)) bad("maxangle must be between 0..45.");
+  if (!(p.minlen > 0.0)) bad("minlen must be greater than 0.");
+  if (p.exclusion < 0 || p.exclusion > 50) bad("exclusion must be between 0..50.");
+  if (!(p.mthresh > 0.0)) bad("mthresh must be greater than 0.");
+  if (!(p.tmaxangle >= 0.0 && p.tmaxangle <= 45.0)) bad("tmaxangle must be between 0..45.");
+  if (p.scenecut < -1 || p.scenecut > 100) bad("scenecut must be between -1..100.");
+  if (!(p.ecr > 0.0 && p.ecr <= 1.0)) bad("ecr must be greater than 0 and at most 1.");
+  if (p.maskpad < 0 || p.maskpad > 50) bad("maskpad must be between 0..50.");
+  if (p.opt < -1 || p.opt > 0) bad("opt must be -1 or 0.");
+  return p;
+}
+
+}  // namespace sd
