@@ -160,13 +160,46 @@ void Analysis::chainMotion(int u, int last, MotionPyramid prev, FrameSource& src
   }
 }
 
-std::optional<bool> Analysis::cutBefore(int t, FrameSource& src, Greys& local, const Pin* pin, bool wait) {
-  return cached<bool>(cut_, pin ? &pin->cut : nullptr, t, wait, [&] {
+std::optional<bool> Analysis::cutBefore(int t, FrameSource& src, Greys& local, const Pin* pin, bool wait,
+                                        int last) {
+  EdgeMaps next;  // edge maps of frame t if this call measured the pair
+  bool measured = false;
+  const std::optional<bool> c = cached<bool>(cut_, pin ? &pin->cut : nullptr, t, wait, [&] {
     const int prop = src.sceneChange(t);
     if (prop >= 0) return prop == 1;
-    return edgeChangeRatio(byteScale(grey(t - 1, src, local)), byteScale(grey(t, src, local)), f_.width,
-                           f_.height, *k_) >= p_.ecr;
+    measured = true;
+    const EdgeMaps m = edgeMaps(byteScale(grey(t - 1, src, local)), f_.width, f_.height, *k_);
+    next = edgeMaps(byteScale(grey(t, src, local)), f_.width, f_.height, *k_);
+    return edgeChangeRatio(m, next) >= p_.ecr;
   });
+  if (measured) chainCuts(t + 1, std::min(last, t + kChain), std::move(next), src, local, pin);
+  return c;
+}
+
+void Analysis::chainCuts(int u, int last, EdgeMaps prev, FrameSource& src, Greys& local, const Pin* pin) {
+  for (; u <= last; u++) {
+    if (pin && pin->cut.count(u)) return;  // see chainMotion
+    std::promise<bool> promise;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (cut_.map.count(u)) return;
+      insert(cut_, u, promise.get_future().share());
+    }
+    SD_PROF(kProfCompute);
+    try {
+      const int prop = src.sceneChange(u);
+      if (prop >= 0) {  // no edge maps of frame u: the chain ends here
+        promise.set_value(prop == 1);
+        return;
+      }
+      EdgeMaps next = edgeMaps(byteScale(grey(u, src, local)), f_.width, f_.height, *k_);
+      promise.set_value(edgeChangeRatio(prev, next) >= p_.ecr);
+      prev = std::move(next);
+    } catch (...) {
+      promise.set_exception(std::current_exception());
+      return;
+    }
+  }
 }
 
 Segments Analysis::process(int n, FrameSource& src, const Pin* pin) {
@@ -191,14 +224,14 @@ Segments Analysis::process(int n, FrameSource& src, const Pin* pin) {
   {
     std::vector<int> later;
     for (int t : outward(a + 1, b)) {
-      const std::optional<bool> c = cutBefore(t, src, local, pin, false);
+      const std::optional<bool> c = cutBefore(t, src, local, pin, false, b);
       if (c) {
         cut[size_t(t - a)] = *c;
       } else {
         later.push_back(t);
       }
     }
-    for (int t : later) cut[size_t(t - a)] = *cutBefore(t, src, local, pin, true);
+    for (int t : later) cut[size_t(t - a)] = *cutBefore(t, src, local, pin, true, b);
   }
   int s0 = a, s1 = b;
   bool startCut = false, endCut = false;

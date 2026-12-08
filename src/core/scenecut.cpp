@@ -66,23 +66,31 @@ std::vector<uint8_t> dilate(const std::vector<uint8_t>& m, int w, int h, int r) 
 
 }  // namespace
 
-double edgeChangeRatio(const std::vector<double>& f0, const std::vector<double>& f1, int w, int h,
-                       const KernelTable& k) {
+EdgeMaps edgeMaps(const std::vector<double>& f, int w, int h, const KernelTable& k) {
   SD_PROF(kProfEcr);
-  const std::vector<uint8_t> e0 = sobelEdges(f0, w, h, 100.0, k), e1 = sobelEdges(f1, w, h, 100.0, k);
-  size_t n0 = 0, n1 = 0;
-  for (size_t i = 0; i < e0.size(); i++) {
-    n0 += e0[i];
-    n1 += e1[i];
-  }
+  EdgeMaps m;
+  m.edges = sobelEdges(f, w, h, 100.0, k);
+  for (uint8_t e : m.edges) m.count += e;
+  if (m.count) m.dilated = dilate(m.edges, w, h, 3);  // not needed by a frame without edges
+  return m;
+}
+
+double edgeChangeRatio(const EdgeMaps& m0, const EdgeMaps& m1) {
+  SD_PROF(kProfEcr);
+  const size_t n0 = m0.count, n1 = m1.count;
   if (n0 == 0 || n1 == 0) return n0 == n1 ? 0.0 : 1.0;
-  const std::vector<uint8_t> d0 = dilate(e0, w, h, 3), d1 = dilate(e1, w, h, 3);
+  const std::vector<uint8_t>&e0 = m0.edges, &e1 = m1.edges, &d0 = m0.dilated, &d1 = m1.dilated;
   size_t in = 0, out = 0;
   for (size_t i = 0; i < e0.size(); i++) {
     in += e1[i] && !d0[i];
     out += e0[i] && !d1[i];
   }
   return std::max(double(in) / double(n1), double(out) / double(n0));
+}
+
+double edgeChangeRatio(const std::vector<double>& f0, const std::vector<double>& f1, int w, int h,
+                       const KernelTable& k) {
+  return edgeChangeRatio(edgeMaps(f0, w, h, k), edgeMaps(f1, w, h, k));
 }
 
 }  // namespace sd

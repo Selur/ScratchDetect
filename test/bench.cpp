@@ -81,7 +81,14 @@ int main(int argc, char** argv) {
   report("motion", n - 1, now() - t0);
 
   t0 = now();
-  for (int i = 0; i + 1 < n; i++) edgeChangeRatio(frames[size_t(i)], frames[size_t(i) + 1], w, h, *kt);
+  {  // edge maps once per frame, as along a chain
+    EdgeMaps prev = edgeMaps(frames[0], w, h, *kt);
+    for (int i = 0; i + 1 < n; i++) {
+      EdgeMaps next = edgeMaps(frames[size_t(i) + 1], w, h, *kt);
+      edgeChangeRatio(prev, next);
+      prev = std::move(next);
+    }
+  }
   report("ecr", n - 1, now() - t0);
 
   t0 = now();

@@ -16,6 +16,7 @@
 #include "core/frame.hpp"
 #include "core/kernels.hpp"
 #include "core/motion.hpp"
+#include "core/scenecut.hpp"
 #include "params.hpp"
 
 namespace sd {
@@ -70,7 +71,9 @@ class Analysis {
   std::optional<Affine> motionOf(int t, FrameSource& src, Greys& local, const Pin* pin, bool wait, int last);
   void chainMotion(int u, int last, MotionPyramid prev, FrameSource& src, Greys& local, const Pin* pin);
   static constexpr int kChain = 3;
-  std::optional<bool> cutBefore(int t, FrameSource& src, Greys& local, const Pin* pin, bool wait);
+  // Cut between t-1 and t; chained to the following pairs up to last like motionOf (edge maps once per frame).
+  std::optional<bool> cutBefore(int t, FrameSource& src, Greys& local, const Pin* pin, bool wait, int last);
+  void chainCuts(int u, int last, EdgeMaps prev, FrameSource& src, Greys& local, const Pin* pin);
 
   // Adds the entry of a result being computed; the oldest entries beyond capacity_ are dropped. Under mutex_.
   template <typename V>
