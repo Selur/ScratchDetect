@@ -39,6 +39,7 @@ int main(int argc, char** argv) {
   const int w = std::atoi(argv[2]), h = std::atoi(argv[3]), threads = std::atoi(argv[4]);
   Params p;
   p.tradius = argc > 5 ? std::atoi(argv[5]) : 25;
+  p.opt = argc > 6 ? std::atoi(argv[6]) : -1;
   std::FILE* fp = std::fopen(argv[1], "rb");
   if (!fp) return 2;
   std::vector<std::vector<uint8_t>> frames;

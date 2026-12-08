@@ -1,17 +1,22 @@
 project('ScratchDetect', 'cpp',
   default_options : ['buildtype=release', 'b_ndebug=if-release', 'cpp_std=c++17'],
   meson_version : '>=0.64.0',
-  version : '1.0.0'
+  version : '0.1.0'
 )
 
-sources = [
+# Analysis code shared by the plugin, the tests and the benchmarks.
+core = [
   'src/core/acontrario.cpp',
   'src/core/analysis.cpp',
+  'src/core/cpu.cpp',
   'src/core/motion.cpp',
-  'src/core/render.cpp',
   'src/core/scenecut.cpp',
   'src/core/spatial.cpp',
   'src/core/temporal.cpp',
+]
+
+sources = core + [
+  'src/core/render.cpp',
   'src/avs_plugin.cpp',
   'src/vs_plugin.cpp',
 ]
@@ -31,6 +36,40 @@ if msvc
 else
   add_project_arguments('-Wall', '-Wextra', '-ffp-contract=off', language : 'cpp')
 endif
+
+# Kernels (src/core/kernels_impl.hpp), one static library per instruction set, chosen at runtime (cpu.cpp). The C
+# kernels are compiled without auto-vectorisation: they are the scalar reference of the kernel test.
+if cxx.get_id() == 'gcc'
+  novec = ['-fno-tree-vectorize']
+elif clang_cl
+  novec = ['/clang:-fno-vectorize', '/clang:-fno-slp-vectorize']
+elif msvc
+  novec = []
+else
+  novec = ['-fno-vectorize', '-fno-slp-vectorize']
+endif
+tiers = {'c' : novec}
+cpu = host_machine.cpu_family()
+if cpu == 'x86_64'
+  plain = msvc and not clang_cl
+  tiers += {
+    'sse2' : [],
+    'sse41' : plain ? [] : ['-msse4.1'],
+    'avx' : plain ? ['/arch:AVX'] : ['-mavx'],
+    'avx2' : plain ? ['/arch:AVX2'] : ['-mavx2'],
+  }
+elif cpu == 'aarch64'
+  tiers += {'neon' : []}  # NEON is part of the AArch64 base set
+endif
+kernel_libs = []
+foreach name, args : tiers
+  kernel_libs += static_library('kernels_' + name, 'src/core/kernels_' + name + '.cpp',
+    include_directories : incs,
+    cpp_args : args,
+    gnu_symbol_visibility : 'hidden',
+    pic : true
+  )
+endforeach
 
 if host_machine.system() == 'windows'
   windows = import('windows')
@@ -53,39 +92,29 @@ endif
 
 shared_module('ScratchDetect', sources,
   include_directories : incs,
+  link_with : kernel_libs,
   install : true,
   install_dir : install_dir,
   gnu_symbol_visibility : 'hidden',
   kwargs : module_kwargs
 )
 
-# Motion estimator on known synthetic warps (meson test); not part of wheel builds.
 if not get_option('python_package')
-  motion_test = executable('motion_test', ['test/motion_test.cpp', 'src/core/motion.cpp'],
-    include_directories : incs,
-    install : false
-  )
+  # Every kernel tier of this CPU against the C kernels on random data, and the motion estimator on known synthetic
+  # warps (meson test).
+  kernel_test = executable('kernel_test', ['test/kernel_test.cpp', 'src/core/cpu.cpp'],
+    include_directories : incs, link_with : kernel_libs, install : false)
+  test('kernels', kernel_test, timeout : 300)
+  motion_test = executable('motion_test', ['test/motion_test.cpp'] + core,
+    include_directories : incs, link_with : kernel_libs, install : false)
   test('motion', motion_test, timeout : 300)
-endif
 
-# Single-thread timing with phase breakdown (not run by meson test).
-if not get_option('python_package')
-  executable('bench', ['test/bench.cpp', 'src/core/acontrario.cpp', 'src/core/motion.cpp', 'src/core/scenecut.cpp',
-                       'src/core/spatial.cpp', 'src/core/temporal.cpp'],
-    include_directories : incs,
-    cpp_args : ['-DSD_PROFILE'],
-    install : false
-  )
-endif
-
-# Edge change ratio of consecutive frames (comparison with the reference; not run by meson test).
-if not get_option('python_package')
-  executable('ecr_dump', ['test/ecr_dump.cpp', 'src/core/scenecut.cpp'], include_directories : incs, install : false)
-endif
-
-# Whole analysis with N threads over frames in memory (not run by meson test).
-if not get_option('python_package')
-  executable('bench_mt', ['test/bench_mt.cpp', 'src/core/acontrario.cpp', 'src/core/analysis.cpp', 'src/core/motion.cpp',
-                          'src/core/scenecut.cpp', 'src/core/spatial.cpp', 'src/core/temporal.cpp'],
-    include_directories : incs, cpp_args : ['-DSD_PROFILE'], install : false)
+  # Not run by meson test: single-thread timing with phase breakdown, the whole analysis with N threads, the edge
+  # change ratio of consecutive frames (comparison with the reference).
+  executable('bench', ['test/bench.cpp'] + core,
+    include_directories : incs, link_with : kernel_libs, cpp_args : ['-DSD_PROFILE'], install : false)
+  executable('bench_mt', ['test/bench_mt.cpp'] + core,
+    include_directories : incs, link_with : kernel_libs, cpp_args : ['-DSD_PROFILE'], install : false)
+  executable('ecr_dump', ['test/ecr_dump.cpp'] + core,
+    include_directories : incs, link_with : kernel_libs, install : false)
 endif

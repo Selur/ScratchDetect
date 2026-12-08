@@ -19,6 +19,6 @@ struct Window {
 // Rejection flags for the segments of frame win.ref.
 // segs[t - lo]: segments of frame t; motions[t - lo]: motion from frame t to t+1 (t < hi); w: frame width.
 std::vector<bool> temporalReject(const std::vector<const Segments*>& segs, const std::vector<Affine>& motions, int w,
-                                 const Window& win, const Params& p);
+                                 const Window& win, const Params& p, const KernelTable& k);
 
 }  // namespace sd

@@ -1,6 +1,6 @@
 # ScratchDetect — line scratch detection in films for AviSynth+ and VapourSynth
 
-> **Status: in development.** Spatial detection and the temporal step work; no SIMD yet. Speed on one thread
+> **Status: in development.** Spatial detection and the temporal step work; SIMD for SSE2 to AVX2 and NEON. Speed on one thread
 > (1080p): ~95 ms per frame spatial only, ~220 ms with the temporal window; it scales over threads (32 threads:
 > ~14 / ~42 ms).
 
@@ -75,7 +75,7 @@ print(p['ScratchCount'], p.get('ScratchSegments'))
 | `scenecut` | int | 4 | temporal: detections that start and end within this many frames of scene cuts are rejected; -1 = off |
 | `ecr` | float | 0.6 | built-in scene cut detection (edge change ratio) threshold; used where the frames carry no `_SceneChangePrev`/`_SceneChangeNext` |
 | `maskpad` | int | 1 | mask: pixels added on both sides of the estimated scratch width |
-| `opt` | int | -1 | -1 = best instruction set, 0 = C |
+| `opt` | int | -1 | instruction set: -1 = best available, 0 = C, 1 = SSE2, 2 = SSE4.1, 3 = AVX, 4 = AVX2, 5 = NEON (arm64); all give the same results |
 
 ## Frame properties
 

@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Inner loops compiled once per instruction set (one static library each) and chosen at runtime. All tiers share one
+// source (kernels_impl.hpp): the compiler vectorises the element-wise loops, and since nothing is contracted (no FMA)
+// or reordered, every tier gives the same bits as the scalar C kernels.
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+#if defined(__x86_64__) || defined(_M_X64)
+#define SD_X86 1
+#elif defined(__aarch64__) || defined(_M_ARM64)
+#define SD_NEON 1
+#endif
+
+namespace sd {
+
+enum class Isa { C, SSE2, SSE41, AVX, AVX2, NEON };
+
+// Position along a line with the label count and probability sum of the pixels before it (prefix sums).
+struct Mark {
+  int i, k;
+  double p;
+};
+
+// One line of the a contrario search, as offsets per row: column(y) = base + offs[y] unless ties[y] (then
+// nearbyint(base + slope * (y - yc))). Labels/probabilities are stored column by column (index x * h + y).
+struct LineRef {
+  const int* offs;
+  const uint8_t* ties;
+  int base, w, h;
+  double slope, yc;
+  const uint8_t* bT;
+  const double* pT;
+};
+
+// Result of a line scan: starts carry the prefix before a run of detected pixels, ends the prefix after it.
+// starts/ends need room for h / 2 + 1 entries.
+struct LineRuns {
+  Mark* starts;
+  Mark* ends;
+  int nstarts, nends;
+  int n, y0;  // pixels inside the image, first row inside (-1: none)
+  double pmin, pmax;
+};
+
+struct KernelTable {
+  // o[x] = ((k0 * a[x]) + k1 * b[x]) + k2 * c[x], x in [0, n)
+  void (*tap3)(const double* a, const double* b, const double* c, double* o, int n, double k0, double k1, double k2);
+  // v[i] = nearbyint(v[i]) (s == 1) or nearbyint(v[i] / s) * s
+  void (*round)(double* v, size_t n, double s);
+  // pixel criteria for x in [xa, xb) (needs 5 valid samples on both sides): d = |r - median(x-2, x-1, x+1, x+2)|,
+  // c = |mean(x-5..x-3) - mean(x+3..x+5)| <= savg
+  void (*criteria)(const double* r, double* d, uint8_t* c, int xa, int xb, double savg);
+  // acc[i] += row[i], i in [0, n)
+  void (*addRow)(int* acc, const uint8_t* row, int n);
+  // one pass along a line, see LineRuns
+  void (*scan)(const LineRef& line, LineRuns& out);
+  // Sobel magnitude^2 >= t2 for x in [xa, xb) of the row between r0 and r2
+  void (*sobel)(const double* r0, const double* r1, const double* r2, uint8_t* o, int xa, int xb, double t2);
+  // o[j] = sum_i k[i] * r[j * step + i - 2], j in [ja, jb)   (5 taps, left to right)
+  void (*tap5h)(const double* r, double* o, int ja, int jb, int step, const double* k);
+  // o[j] = sum_i k[i] * rows[i][j], j in [0, n)   (5 taps, top to bottom)
+  void (*tap5v)(const double* const* rows, double* o, int n, const double* k);
+  // gradient of one row: gx[x] = (r[x + 1] - r[x - 1]) / 2 for x in [1, w - 1); gy[x] = (dn[x] - up[x]) / ydiv for
+  // x in [0, w)
+  void (*gradRow)(const double* up, const double* r, const double* dn, double* gx, double* gy, int w, double ydiv);
+};
+
+const KernelTable& kernelsC();
+#if defined(SD_X86)
+const KernelTable& kernelsSSE2();
+const KernelTable& kernelsSSE41();
+const KernelTable& kernelsAVX();
+const KernelTable& kernelsAVX2();
+#elif defined(SD_NEON)
+const KernelTable& kernelsNEON();
+#endif
+
+// The kernels for opt (-1 = best available, 0 C, 1 SSE2, 2 SSE4.1, 3 AVX, 4 AVX2, 5 NEON); false if the CPU lacks
+// the instruction set or it is not built for this architecture.
+bool selectKernels(int opt, const KernelTable** table, Isa* isa);
+
+const char* isaName(Isa isa);
+
+}  // namespace sd

@@ -2,6 +2,7 @@
 #include "core/analysis.hpp"
 
 #include <algorithm>
+#include <stdexcept>
 #include <chrono>
 #include <cstdint>
 
@@ -13,6 +14,8 @@
 namespace sd {
 
 Analysis::Analysis(const Params& p, const Format& f, int numFrames) : p_(p), f_(f), frames_(numFrames) {
+  Isa isa;
+  if (!selectKernels(p.opt, &k_, &isa)) throw std::runtime_error(optError(p.opt));
   // Results are small (a few KB per frame); keep several windows' worth for out-of-order and parallel requests.
   capacity_ = size_t(8 * (4 * p.tradius + 1) + 64);
 }
@@ -112,12 +115,13 @@ std::vector<double> Analysis::byteScale(const std::vector<double>& g) const {
 }
 
 std::optional<Segments> Analysis::segmentsOf(int t, FrameSource& src, Greys& local, const Pin* pin, bool wait) {
-  return cached<Segments>(segs_, pin ? &pin->segs : nullptr, t, wait, [&] { return spatialSegments(grey(t, src, local), f_, p_); });
+  return cached<Segments>(segs_, pin ? &pin->segs : nullptr, t, wait, [&] { return spatialSegments(grey(t, src, local), f_, p_, *k_); });
 }
 
 std::optional<Affine> Analysis::motionOf(int t, FrameSource& src, Greys& local, const Pin* pin, bool wait) {
   return cached<Affine>(motion_, pin ? &pin->motion : nullptr, t, wait, [&] {
-    return estimateMotion(byteScale(grey(t, src, local)), byteScale(grey(t + 1, src, local)), f_.width, f_.height);
+    return estimateMotion(byteScale(grey(t, src, local)), byteScale(grey(t + 1, src, local)), f_.width, f_.height,
+                          *k_);
   });
 }
 
@@ -126,13 +130,13 @@ std::optional<bool> Analysis::cutBefore(int t, FrameSource& src, Greys& local, c
     const int prop = src.sceneChange(t);
     if (prop >= 0) return prop == 1;
     return edgeChangeRatio(byteScale(grey(t - 1, src, local)), byteScale(grey(t, src, local)), f_.width,
-                           f_.height) >= p_.ecr;
+                           f_.height, *k_) >= p_.ecr;
   });
 }
 
 Segments Analysis::process(int n, FrameSource& src, const Pin* pin) {
   Greys local;
-  if (p_.tradius == 0) return spatialSegments(grey(n, src, local), f_, p_);
+  if (p_.tradius == 0) return spatialSegments(grey(n, src, local), f_, p_, *k_);
 
   // Results are computed from n outward, so that parallel requests for neighbouring frames start on different
   // frames; a result another thread is computing is skipped first and waited for only after all free work is done.
@@ -207,7 +211,7 @@ Segments Analysis::process(int n, FrameSource& src, const Pin* pin) {
   for (const Segments& s : segs) ptrs.push_back(&s);
 
   Segments out = segs[size_t(n - win.lo)];
-  const std::vector<bool> rej = temporalReject(ptrs, motions, f_.width, win, p_);
+  const std::vector<bool> rej = temporalReject(ptrs, motions, f_.width, win, p_, *k_);
   for (size_t i = 0; i < out.size(); i++) out[i].rejected = rej[i];
   return out;
 }

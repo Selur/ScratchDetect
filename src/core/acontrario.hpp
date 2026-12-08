@@ -9,6 +9,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "core/kernels.hpp"
+
 namespace sd {
 
 struct Grid {
@@ -40,6 +42,6 @@ void localProbability(Grid& g, int side);
 double logTail(double l, double k, double pbar);
 
 // Meaningful segments, in the order they were accepted (ascending NFA).
-std::vector<LineSegment> group(const Grid& g, const GroupingParams& gp);
+std::vector<LineSegment> group(const Grid& g, const GroupingParams& gp, const KernelTable& k);
 
 }  // namespace sd

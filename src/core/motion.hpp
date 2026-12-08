@@ -5,6 +5,8 @@
 #include <array>
 #include <vector>
 
+#include "core/kernels.hpp"
+
 namespace sd {
 
 // Row-major 3x3: (x', y', 1) = A (x, y, 1), position in the second frame of pixel (x, y) of the first.
@@ -17,6 +19,7 @@ Affine inverse(const Affine& a);                     // affine inverse (last row
 
 // Model u = c1 + a1 x + a2 y, v = c2 + a3 x + a4 y plus a global brightness offset; Gaussian pyramid,
 // Gauss-Newton with IRLS (Tukey biweight, MAD scale) on each level. Images in 8-bit grey levels, row-major w x h.
-Affine estimateMotion(const std::vector<double>& f1, const std::vector<double>& f2, int w, int h);
+Affine estimateMotion(const std::vector<double>& f1, const std::vector<double>& f2, int w, int h,
+                      const KernelTable& k);
 
 }  // namespace sd

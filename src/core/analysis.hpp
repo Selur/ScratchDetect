@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "core/frame.hpp"
+#include "core/kernels.hpp"
 #include "core/motion.hpp"
 #include "params.hpp"
 
@@ -73,6 +74,7 @@ class Analysis {
 
   Params p_;
   Format f_;
+  const KernelTable* k_ = nullptr;
   int frames_;
   size_t capacity_;
   std::mutex mutex_;

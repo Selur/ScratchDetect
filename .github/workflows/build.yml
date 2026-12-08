@@ -38,6 +38,16 @@ jobs:
           "$llvm/clang-cl.exe" --version
           cygpath -w "$llvm" >> "$GITHUB_PATH"
 
+      # Every kernel tier of the runner (SSE2/SSE4.1/AVX/AVX2 or NEON) against the C kernels on random data,
+      # and the motion estimator on known synthetic warps.
+      - name: Kernel test
+        shell: bash
+        run: |
+          python -m pip install meson ninja
+          if [ -n "${{ matrix.cxx }}" ]; then export CXX=${{ matrix.cxx }}; fi
+          meson setup kt ${{ matrix.vsenv }}
+          meson test -C kt --print-errorlogs
+
       - name: Build wheel
         uses: pypa/cibuildwheel@v4.3
         env:

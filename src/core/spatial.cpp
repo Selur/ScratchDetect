@@ -50,7 +50,7 @@ struct TagC2;
 struct TagKappaIntegral;
 
 // 3x3 Gaussian, sigma 1, edges replicated; horizontal pass first. Returns a thread-local buffer.
-std::vector<double>& gauss3(const std::vector<double>& in, int w, int h) {
+std::vector<double>& gauss3(const std::vector<double>& in, int w, int h, const KernelTable& kt) {
   double k[3] = {std::exp(-0.5), std::exp(0.0), std::exp(-0.5)};
   const double sum = (k[0] + k[1]) + k[2];
   for (double& v : k) v /= sum;
@@ -63,7 +63,7 @@ std::vector<double>& gauss3(const std::vector<double>& in, int w, int h) {
     double* t = &tmp[size_t(y + 1) * size_t(w)];
     auto px = [&](int x) { t[x] = ((k[0] * r[cx(x - 1)]) + k[1] * r[x]) + k[2] * r[cx(x + 1)]; };
     px(0);
-    for (int x = 1; x < w - 1; x++) t[x] = ((k[0] * r[x - 1]) + k[1] * r[x]) + k[2] * r[x + 1];
+    if (w > 2) kt.tap3(r, r + 1, r + 2, t + 1, w - 2, k[0], k[1], k[2]);
     if (w > 1) px(w - 1);
   }
   for (int y = 0; y < h; y++) {
@@ -71,7 +71,7 @@ std::vector<double>& gauss3(const std::vector<double>& in, int w, int h) {
     const double* t1 = t0 + w;
     const double* t2 = t1 + w;
     double* o = &out[size_t(y) * size_t(w)];
-    for (int x = 0; x < w; x++) o[x] = ((k[0] * t0[x]) + k[1] * t1[x]) + k[2] * t2[x];
+    kt.tap3(t0, t1, t2, o, w, k[0], k[1], k[2]);
   }
   return out;
 }
@@ -100,7 +100,7 @@ std::vector<double> greyImage(const Format& f, const ConstPlanes& src) {
   return g;
 }
 
-Segments spatialSegments(const std::vector<double>& grey, const Format& f, const Params& p) {
+Segments spatialSegments(const std::vector<double>& grey, const Format& f, const Params& p, const KernelTable& k) {
   const int w = f.width, h = f.height;
   // 8-bit grey level -> code values: bit shift for integer formats (as limited-range depth conversions do), 1/255 for
   // float.
@@ -109,12 +109,8 @@ Segments spatialSegments(const std::vector<double>& grey, const Format& f, const
 
   // Gaussian, rounded to whole 8-bit grey levels at every bit depth (Matlab imfilter on 8-bit images; the
   // thresholds are in 8-bit grey levels, and faint scratches of 2-4 levels depend on this quantisation).
-  std::vector<double>& g = gauss3(grey, w, h);
-  if (scale == 1.0) {
-    for (double& v : g) v = std::nearbyint(v);
-  } else {
-    for (double& v : g) v = std::nearbyint(v / scale) * scale;
-  }
+  std::vector<double>& g = gauss3(grey, w, h, k);
+  k.round(g.data(), g.size(), scale);
   SD_LAP(kProfGauss);
 
   // c1: distance to the median of x-2, x-1, x+1, x+2; c2: left/right means (x-5..x-3, x+3..x+5) alike.
@@ -143,8 +139,7 @@ Segments spatialSegments(const std::vector<double>& grey, const Format& f, const
     };
     const int xa = std::min(5, w), xb = std::max(w - 5, xa);
     for (int x = 0; x < xa; x++) clamped(x);
-    for (int x = xa; x < xb; x++)
-      px(x, r[x - 2], r[x - 1], r[x + 1], r[x + 2], r[x - 5], r[x - 4], r[x - 3], r[x + 3], r[x + 4], r[x + 5]);
+    k.criteria(r, d, c, xa, xb, savg);
     for (int x = xb; x < w; x++) clamped(x);
   }
   SD_LAP(kProfCriteria);
@@ -179,7 +174,7 @@ Segments spatialSegments(const std::vector<double>& grey, const Format& f, const
   gp.logEps = p.eps * std::log(10.0);
   gp.minlen = int(std::ceil(minlen));
   gp.exclusion = p.exclusion;
-  const std::vector<LineSegment> segs = group(grid, gp);
+  const std::vector<LineSegment> segs = group(grid, gp, k);
   SD_LAP_RESET;  // grouping is timed inside group()
 
   Segments out;

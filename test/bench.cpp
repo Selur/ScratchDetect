@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <vector>
 
+#include "core/kernels.hpp"
 #include "core/motion.hpp"
 #include "core/prof.hpp"
 #include "core/scenecut.hpp"
@@ -38,6 +39,11 @@ int main(int argc, char** argv) {
   if (argc < 4) return 2;
   const int w = std::atoi(argv[2]), h = std::atoi(argv[3]);
   const int radius = argc > 4 ? std::atoi(argv[4]) : 25;
+  const int opt = argc > 5 ? std::atoi(argv[5]) : -1;
+  const KernelTable* kt = nullptr;
+  Isa isa;
+  if (!selectKernels(opt, &kt, &isa)) return 3;
+  std::printf("kernels %s\n", isaName(isa));
   std::FILE* f = std::fopen(argv[1], "rb");
   if (!f) return 2;
   std::vector<std::vector<double>> frames;
@@ -56,7 +62,7 @@ int main(int argc, char** argv) {
   std::vector<Segments> segs;
   size_t total = 0;
   for (const auto& g : frames) {
-    segs.push_back(spatialSegments(g, fmt, p));
+    segs.push_back(spatialSegments(g, fmt, p, *kt));
     total += segs.back().size();
   }
   report("spatial", n, now() - t0);
@@ -64,11 +70,11 @@ int main(int argc, char** argv) {
 
   t0 = now();
   std::vector<Affine> motions;
-  for (int i = 0; i + 1 < n; i++) motions.push_back(estimateMotion(frames[size_t(i)], frames[size_t(i) + 1], w, h));
+  for (int i = 0; i + 1 < n; i++) motions.push_back(estimateMotion(frames[size_t(i)], frames[size_t(i) + 1], w, h, *kt));
   report("motion", n - 1, now() - t0);
 
   t0 = now();
-  for (int i = 0; i + 1 < n; i++) edgeChangeRatio(frames[size_t(i)], frames[size_t(i) + 1], w, h);
+  for (int i = 0; i + 1 < n; i++) edgeChangeRatio(frames[size_t(i)], frames[size_t(i) + 1], w, h, *kt);
   report("ecr", n - 1, now() - t0);
 
   t0 = now();
@@ -81,7 +87,7 @@ int main(int argc, char** argv) {
     std::vector<const Segments*> ptrs;
     for (int t = win.lo; t <= win.hi; t++) ptrs.push_back(&segs[size_t(t)]);
     std::vector<Affine> ms(motions.begin() + win.lo, motions.begin() + win.hi);
-    temporalReject(ptrs, ms, w, win, p);
+    temporalReject(ptrs, ms, w, win, p, *kt);
     decided++;
   }
   report("temporal decision", decided, now() - t0);

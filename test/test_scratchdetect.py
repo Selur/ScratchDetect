@@ -100,7 +100,7 @@ def test_invalid():
     src = synthetic(vs.YUV420P8)
     bad = [dict(mode=3), dict(tradius=-1), dict(eps=20.0), dict(smed=0.0), dict(kappa=-1.0), dict(box=1),
            dict(maxangle=50.0), dict(minlen=0.0), dict(exclusion=-1), dict(mthresh=0.0), dict(scenecut=-2),
-           dict(ecr=0.0), dict(maskpad=-1), dict(opt=1)]
+           dict(ecr=0.0), dict(maskpad=-1), dict(opt=6)]
     for kw in bad:
         try:
             core.scratchdetect.ScratchDetect(src, **kw)
@@ -272,6 +272,25 @@ def test_scene_cuts():
         check(not near(segments(f), 150.5), 'cuts from the edge change ratio: static pole rejected')
 
 
+def test_instruction_sets():
+    # Every instruction set this CPU runs gives the same properties as the C kernels (opt=0), with the temporal step.
+    src = scene(40, 1, 3, pole=230, scratch=96)
+    def props(opt):
+        sd = core.scratchdetect.ScratchDetect(src, mode=2, tradius=12, opt=opt)
+        return [(segments(f), f.props['ScratchRejected'], f.props['ScratchCoverage']) for f in sd.frames()]
+    ref = props(0)
+    tested = 0
+    for opt in range(1, 6):
+        try:
+            got = props(opt)
+        except vs.Error as e:
+            check('requires' in str(e), f'opt={opt}: refused with a reason ({e})')
+            continue
+        tested += 1
+        check(got == ref, f'opt={opt}: same results as opt=0')
+    check(tested >= 1, 'at least one instruction set besides C')
+
+
 test_formats_and_modes()
 test_properties_kept()
 test_invalid()
@@ -280,5 +299,6 @@ test_mask_and_mark()
 test_request_order()
 test_temporal()
 test_scene_cuts()
+test_instruction_sets()
 print('failures:', failures)
 sys.exit(1 if failures else 0)

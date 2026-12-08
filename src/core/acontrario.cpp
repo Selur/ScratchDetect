@@ -22,17 +22,14 @@ struct TagDensityIntegral;
 
 constexpr double kPi = 3.14159265358979323846;
 
-// Position along a line with the label count and probability sum of the pixels before it (prefix sums).
-struct Mark {
-  int i, k;
-  double p;
-};
-
-// Runs of detected pixels on one line: starts carry the prefix before the run, ends the prefix after it.
+// Runs of detected pixels on one line (LineRuns with its storage).
 struct LineScan {
   std::vector<Mark> starts, ends;
-  int n = 0, y0 = 0;  // pixels inside the image, first row inside
-  double pmin = 1.0, pmax = 0.0;
+  LineRuns runs{};
+  explicit LineScan(int h) : starts(size_t(h) / 2 + 1), ends(size_t(h) / 2 + 1) {
+    runs.starts = starts.data();
+    runs.ends = ends.data();
+  }
 };
 
 // Near-vertical digital lines x(y) = xc + tan(angle) * (y - yc), one pixel per row.
@@ -77,41 +74,14 @@ struct Lines {
     return xi - reach + off[k];
   }
 
-  // One pass along line (ai, xi): running label count and probability sum, noted at the starts and ends of runs of
-  // detected pixels (all a maximal segment needs). bT, pT: labels and probabilities stored column by column.
-  void scan(int ai, int xi, const std::vector<uint8_t>& bT, const std::vector<double>& pT, LineScan& out) const {
-    out.starts.clear();
-    out.ends.clear();
-    out.n = 0;
-    out.y0 = -1;
-    out.pmin = 1.0;
-    out.pmax = 0.0;
-    const int* offs = &off[size_t(ai) * size_t(h)];
-    const uint8_t* ties = &tie[size_t(ai) * size_t(h)];
-    const int base = xi - reach;
-    int ck = 0, prev = 0;
-    double cp = 0.0;
-    for (int y = 0; y < h; y++) {
-      const int x = ties[y] ? column(ai, xi, y) : base + offs[y];
-      if (unsigned(x) >= unsigned(w)) continue;  // inside rows are contiguous (x is monotonic in y)
-      if (out.y0 < 0) out.y0 = y;
-      const size_t o = size_t(x) * size_t(h) + size_t(y);
-      const int bv = bT[o];
-      const double pv = pT[o];
-      if (bv && !prev) out.starts.push_back({out.n, ck, cp});
-      if (!bv && prev) out.ends.push_back({out.n - 1, ck, cp});
-      ck += bv;
-      cp += pv;
-      out.pmin = std::min(out.pmin, pv);
-      out.pmax = std::max(out.pmax, pv);
-      prev = bv;
-      out.n++;
-    }
-    if (prev) out.ends.push_back({out.n - 1, ck, cp});
+  // Line (ai, xi) for the scan kernel. bT, pT: labels and probabilities stored column by column.
+  LineRef ref(int ai, int xi, const std::vector<uint8_t>& bT, const std::vector<double>& pT) const {
+    return {&off[size_t(ai) * size_t(h)], &tie[size_t(ai) * size_t(h)], xi - reach, w, h, slopes[size_t(ai)], yc,
+            bT.data(), pT.data()};
   }
 
   // acc[xi] = detected pixels on line (ai, xi), for all positions: row-wise shifted sums.
-  void count(int ai, const std::vector<uint8_t>& b, int* acc) const {
+  void count(int ai, const std::vector<uint8_t>& b, int* acc, const KernelTable& kt) const {
     const int nx = positions();
     std::fill(acc, acc + nx, 0);
     for (int y = 0; y < h; y++) {
@@ -126,7 +96,7 @@ struct Lines {
       }
       const int shift = off[k] - reach;  // x = xi + shift
       const int xa = std::max(0, -shift), xb = std::min(nx, w - shift);
-      for (int xi = xa; xi < xb; xi++) acc[xi] += row[xi + shift];
+      if (xb > xa) kt.addRow(acc + xa, row + xa + shift, xb - xa);
     }
   }
 };
@@ -137,10 +107,10 @@ struct Candidate {
 };
 
 // Maximal meaningful segments [i, j] of one scanned line.
-void maximalOnLine(const LineScan& ls, double logNtests, double logEps, int minlen, std::vector<Candidate>& cand,
+void maximalOnLine(const LineRuns& ls, double logNtests, double logEps, int minlen, std::vector<Candidate>& cand,
                    std::vector<Candidate>& kept) {
   kept.clear();
-  if (ls.starts.empty()) return;
+  if (ls.nstarts == 0) return;
   // Pairs that cannot be meaningful are skipped without the logarithms of logTail. With r = k / l,
   // l * KL(r || pbar) <= k * log(1 / pbar) + (l - k) * log(1 / (1 - pbar)) <= k * a + (l - k) * c, where a and c use
   // the smallest and largest probability on the line (pbar of every pair lies between them).
@@ -151,15 +121,15 @@ void maximalOnLine(const LineScan& ls, double logNtests, double logEps, int minl
   const double need = logNtests - logEps - 1e-9;  // a pair needs -logTail >= need (margin for rounding)
   const bool emptyTailFails = logNtests > logEps;  // logTail = 0 can never be meaningful
   cand.clear();
-  for (const Mark& st : ls.starts) {
-    for (const Mark& en : ls.ends) {
-      const int I = st.i, J = en.i;
+  for (const Mark* st = ls.starts; st != ls.starts + ls.nstarts; st++) {
+    for (const Mark* en = ls.ends; en != ls.ends + ls.nends; en++) {
+      const int I = st->i, J = en->i;
       if (J < I) continue;
       const int l = J - I + 1;
       if (minlen > 1 && l < minlen) continue;
-      const int k = en.k - st.k;
+      const int k = en->k - st->k;
       if (double(k) * a + double(l - k) * c < need) continue;
-      const double pbar = (en.p - st.p) / double(l);
+      const double pbar = (en->p - st->p) / double(l);
       if (emptyTailFails && !(double(k) > double(l) * std::min(std::max(pbar, 1e-12), 1.0 - 1e-12))) continue;
       const double lnfa = logNtests + logTail(double(l), double(k), pbar);
       if (lnfa <= logEps) cand.push_back({lnfa, I, J});
@@ -258,7 +228,7 @@ double logTail(double l, double k, double pbar) {
   return -l * (t1 + t2);
 }
 
-std::vector<LineSegment> group(const Grid& g, const GroupingParams& gp) {
+std::vector<LineSegment> group(const Grid& g, const GroupingParams& gp, const KernelTable& k) {
   SD_LAP_START;
   const Lines lines(g.w, g.h, gp.maxAngle, gp.step);
   const int na = int(lines.slopes.size()), nx = lines.positions();
@@ -266,13 +236,14 @@ std::vector<LineSegment> group(const Grid& g, const GroupingParams& gp) {
 
   // Detected pixels per line.
   std::vector<int>& acc = buffer<int, TagAcc>(size_t(na) * size_t(nx));  // count() fills every entry
-  for (int ai = 0; ai < na; ai++) lines.count(ai, g.b, &acc[size_t(ai) * size_t(nx)]);
+  for (int ai = 0; ai < na; ai++) lines.count(ai, g.b, &acc[size_t(ai) * size_t(nx)], k);
   SD_LAP(kProfHough);
   auto at = [&](int ai, int xi) { return ai < 0 || ai >= na || xi < 0 || xi >= nx ? -1 : acc[size_t(ai) * size_t(nx) + size_t(xi)]; };
 
   std::vector<LineSegment> segs;
   std::vector<Candidate> cand, kept;
-  LineScan ls;
+  LineScan scan(g.h);
+  const LineRuns& ls = scan.runs;
   SD_LAP(kProfLines);
   std::vector<uint8_t>& bT = buffer<uint8_t, TagLabelsT>(g.b.size());
   std::vector<double>& pT = buffer<double, TagProbT>(g.p.size());
@@ -297,7 +268,7 @@ std::vector<LineSegment> group(const Grid& g, const GroupingParams& gp) {
         if (!peak) continue;
       }
       SD_LAP(kProfLines);
-      lines.scan(ai, xi, bT, pT, ls);
+      k.scan(lines.ref(ai, xi, bT, pT), scan.runs);
       SD_LAP(kProfGather);
       maximalOnLine(ls, logNtests, gp.logEps, gp.minlen, cand, kept);
       SD_LAP(kProfMaximal);

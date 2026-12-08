@@ -31,7 +31,7 @@ struct Point {
 }  // namespace
 
 std::vector<bool> temporalReject(const std::vector<const Segments*>& segs, const std::vector<Affine>& motions, int w,
-                                 const Window& win, const Params& p) {
+                                 const Window& win, const Params& p, const KernelTable& k) {
   SD_PROF(kProfTemporal);
   const Segments& own = *segs[size_t(win.ref - win.lo)];
   std::vector<bool> rejected(own.size(), false);
@@ -75,7 +75,7 @@ std::vector<bool> temporalReject(const std::vector<const Segments*>& segs, const
   gp.exclusion = 1;
   gp.hough = false;
   gp.houghMin = 2;
-  const std::vector<LineSegment> trajs = group(g, gp);
+  const std::vector<LineSegment> trajs = group(g, gp, k);
 
   const double near = 1.0;
   std::vector<size_t> members;

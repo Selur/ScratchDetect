@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Every kernel tier this CPU runs against the scalar C kernels on random data: the results must be bit-identical.
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+#include "core/kernels.hpp"
+
+using namespace sd;
+
+namespace {
+
+struct Rng {  // xorshift64*, deterministic on every platform
+  uint64_t s;
+  uint64_t next() {
+    s ^= s >> 12;
+    s ^= s << 25;
+    s ^= s >> 27;
+    return s * 2685821657736338717ULL;
+  }
+  double uniform() { return double(next() >> 11) / 9007199254740992.0; }
+  int below(int n) { return int(next() % uint64_t(n)); }
+};
+
+int failures = 0;
+
+template <typename T>
+void same(const std::vector<T>& a, const std::vector<T>& b, const char* isa, const char* what, int round) {
+  if (a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(T)) == 0)) return;
+  failures++;
+  std::printf("FAIL %s %s (round %d)\n", isa, what, round);
+}
+
+// Grey-like values: integers (many ties for min/max), halves (rounding ties), or arbitrary doubles.
+std::vector<double> values(Rng& r, size_t n, int kind) {
+  std::vector<double> v(n);
+  for (double& x : v) {
+    if (kind == 0) x = double(r.below(256));
+    if (kind == 1) x = double(r.below(64)) + 0.5 * double(r.below(2)) - 0.25 * double(r.below(2) * 0);
+    if (kind == 2) x = r.uniform() * 4095.0;
+  }
+  return v;
+}
+
+void run(const KernelTable& c, const KernelTable& k, const char* isa) {
+  Rng r{0x5eed1234abcdULL};
+  for (int round = 0; round < 40; round++) {
+    const int n = 1 + r.below(700);
+    const int kind = round % 3;
+    const std::vector<double> a = values(r, size_t(n) + 16, kind), b = values(r, size_t(n) + 16, kind),
+                              cc = values(r, size_t(n) + 16, kind);
+    const double k5[5] = {1 / 16.0, 4 / 16.0, 6 / 16.0, 4 / 16.0, 1 / 16.0};
+
+    {  // tap3
+      std::vector<double> o1(static_cast<size_t>(n)), o2(static_cast<size_t>(n));
+      c.tap3(a.data(), b.data(), cc.data(), o1.data(), n, 0.27901, 0.44198, 0.27901);
+      k.tap3(a.data(), b.data(), cc.data(), o2.data(), n, 0.27901, 0.44198, 0.27901);
+      same(o1, o2, isa, "tap3", round);
+    }
+    for (double s : {1.0, 16.0, 1.0 / 255.0}) {  // round
+      std::vector<double> v1 = a, v2 = a;
+      if (s != 1.0)
+        for (size_t i = 0; i < v1.size(); i++) v1[i] = v2[i] = a[i] * s;
+      c.round(v1.data(), v1.size(), s);
+      k.round(v2.data(), v2.size(), s);
+      same(v1, v2, isa, "round", round);
+    }
+    {  // criteria on [5, n + 5)
+      std::vector<double> d1(a.size()), d2(a.size());
+      std::vector<uint8_t> c1(a.size()), c2(a.size());
+      c.criteria(a.data(), d1.data(), c1.data(), 5, n + 5 < int(a.size()) - 5 ? n + 5 : int(a.size()) - 5, 20.0);
+      k.criteria(a.data(), d2.data(), c2.data(), 5, n + 5 < int(a.size()) - 5 ? n + 5 : int(a.size()) - 5, 20.0);
+      same(d1, d2, isa, "criteria dev", round);
+      same(c1, c2, isa, "criteria c2", round);
+    }
+    {  // addRow
+      std::vector<int> acc1(static_cast<size_t>(n)), acc2(static_cast<size_t>(n));
+      std::vector<uint8_t> row(static_cast<size_t>(n));
+      for (int i = 0; i < n; i++) acc1[size_t(i)] = acc2[size_t(i)] = r.below(1000), row[size_t(i)] = uint8_t(r.below(2));
+      c.addRow(acc1.data(), row.data(), n);
+      k.addRow(acc2.data(), row.data(), n);
+      same(acc1, acc2, isa, "addRow", round);
+    }
+    {  // sobel
+      std::vector<uint8_t> o1(size_t(n) + 2), o2(size_t(n) + 2);
+      c.sobel(a.data(), b.data(), cc.data(), o1.data(), 1, n + 1, 10000.0);
+      k.sobel(a.data(), b.data(), cc.data(), o2.data(), 1, n + 1, 10000.0);
+      same(o1, o2, isa, "sobel", round);
+    }
+    for (int step : {1, 2}) {  // tap5h
+      const int ow = (int(a.size()) + step - 1) / step;
+      const int ja = (2 + step - 1) / step, jb = (int(a.size()) - 3) / step + 1;
+      std::vector<double> o1(static_cast<size_t>(ow)), o2(static_cast<size_t>(ow));
+      c.tap5h(a.data(), o1.data(), ja, jb, step, k5);
+      k.tap5h(a.data(), o2.data(), ja, jb, step, k5);
+      same(o1, o2, isa, "tap5h", round);
+    }
+    {  // tap5v
+      const double* rows[5] = {a.data(), b.data(), cc.data(), b.data() + 3, a.data() + 7};
+      std::vector<double> o1(static_cast<size_t>(n)), o2(static_cast<size_t>(n));
+      c.tap5v(rows, o1.data(), n, k5);
+      k.tap5v(rows, o2.data(), n, k5);
+      same(o1, o2, isa, "tap5v", round);
+    }
+    for (double ydiv : {1.0, 2.0}) {  // gradRow
+      std::vector<double> x1(static_cast<size_t>(n) + 2), y1(static_cast<size_t>(n) + 2), x2 = x1, y2 = y1;
+      c.gradRow(a.data(), b.data(), cc.data(), x1.data(), y1.data(), n + 2, ydiv);
+      k.gradRow(a.data(), b.data(), cc.data(), x2.data(), y2.data(), n + 2, ydiv);
+      same(x1, x2, isa, "gradRow gx", round);
+      same(y1, y2, isa, "gradRow gy", round);
+    }
+    {  // scan: a line over a w x h image, with tie rows
+      const int w = 8 + r.below(64), h = 8 + r.below(300);
+      std::vector<int> offs(static_cast<size_t>(h));
+      std::vector<uint8_t> ties(static_cast<size_t>(h)), bT(size_t(w) * size_t(h));
+      std::vector<double> pT(size_t(w) * size_t(h));
+      const double slope = (r.uniform() - 0.5) * 0.35, yc = (h - 1) / 2.0;
+      for (int y = 0; y < h; y++) {
+        offs[size_t(y)] = int(slope * (y - yc) + (slope * (y - yc) >= 0 ? 0.5 : -0.5));
+        ties[size_t(y)] = r.below(10) == 0;
+      }
+      for (size_t i = 0; i < bT.size(); i++) bT[i] = uint8_t(r.below(3) == 0), pT[i] = r.uniform();
+      const LineRef line{offs.data(), ties.data(), r.below(w + 10) - 5, w, h, slope, yc, bT.data(), pT.data()};
+      std::vector<Mark> s1(size_t(h) / 2 + 1), e1(size_t(h) / 2 + 1), s2(size_t(h) / 2 + 1), e2(size_t(h) / 2 + 1);
+      LineRuns l1{s1.data(), e1.data(), 0, 0, 0, 0, 0, 0}, l2{s2.data(), e2.data(), 0, 0, 0, 0, 0, 0};
+      c.scan(line, l1);
+      k.scan(line, l2);
+      const bool ok = l1.nstarts == l2.nstarts && l1.nends == l2.nends && l1.n == l2.n && l1.y0 == l2.y0 &&
+                      std::memcmp(&l1.pmin, &l2.pmin, sizeof(double)) == 0 &&
+                      std::memcmp(&l1.pmax, &l2.pmax, sizeof(double)) == 0 &&
+                      std::memcmp(s1.data(), s2.data(), sizeof(Mark) * size_t(l1.nstarts)) == 0 &&
+                      std::memcmp(e1.data(), e2.data(), sizeof(Mark) * size_t(l1.nends)) == 0;
+      if (!ok) {
+        failures++;
+        std::printf("FAIL %s scan (round %d)\n", isa, round);
+      }
+    }
+  }
+}
+
+}  // namespace
+
+int main() {
+  const KernelTable* c = nullptr;
+  Isa isa;
+  selectKernels(0, &c, &isa);
+  int tested = 0;
+  for (int opt = 1; opt <= 5; opt++) {
+    const KernelTable* k = nullptr;
+    if (!selectKernels(opt, &k, &isa)) continue;
+    run(*c, *k, isaName(isa));
+    std::printf("%s: checked\n", isaName(isa));
+    tested++;
+  }
+  std::printf("tiers %d, failures %d\n", tested, failures);
+  return failures ? 1 : 0;
+}

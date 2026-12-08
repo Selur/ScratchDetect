@@ -105,7 +105,7 @@ def test_formats_and_modes():
 
 def test_invalid():
     for args in ('mode=3', 'tradius=-1', 'eps=20.0', 'smed=0.0', 'kappa=-1.0', 'box=1', 'maxangle=50.0',
-                 'minlen=0.0', 'exclusion=-1', 'mthresh=0.0', 'scenecut=-2', 'ecr=0.0', 'maskpad=-1', 'opt=1'):
+                 'minlen=0.0', 'exclusion=-1', 'mthresh=0.0', 'scenecut=-2', 'ecr=0.0', 'maskpad=-1', 'opt=6'):
         r, _ = run(source('ConvertToYV12()') + f'ScratchDetect({args})', 'invalid')
         msg = (r.stdout + r.stderr).decode(errors='replace')
         check(r.returncode != 0 and 'ScratchDetect' in msg, f'invalid {args} refused ({msg[-200:]!r})')

@@ -11,7 +11,7 @@ namespace sd {
 namespace {
 
 // Sobel magnitude >= thr (compared squared: for integer grey levels the same as hypot >= thr).
-std::vector<uint8_t> sobelEdges(const std::vector<double>& g, int w, int h, double thr) {
+std::vector<uint8_t> sobelEdges(const std::vector<double>& g, int w, int h, double thr, const KernelTable& k) {
   auto at = [&](int x, int y) {
     return g[size_t(std::min(std::max(y, 0), h - 1)) * size_t(w) + size_t(std::min(std::max(x, 0), w - 1))];
   };
@@ -30,11 +30,7 @@ std::vector<uint8_t> sobelEdges(const std::vector<double>& g, int w, int h, doub
       o[x] = gx * gx + gy * gy >= t2;
     };
     clamped(0);
-    for (int x = 1; x < w - 1; x++) {
-      const double gx = (r0[x + 1] + 2 * r1[x + 1] + r2[x + 1]) - (r0[x - 1] + 2 * r1[x - 1] + r2[x - 1]);
-      const double gy = (r2[x - 1] + 2 * r2[x] + r2[x + 1]) - (r0[x - 1] + 2 * r0[x] + r0[x + 1]);
-      o[x] = gx * gx + gy * gy >= t2;
-    }
+    if (w > 2) k.sobel(r0, r1, r2, o, 1, w - 1, t2);
     if (w > 1) clamped(w - 1);
   }
   return e;
@@ -70,9 +66,10 @@ std::vector<uint8_t> dilate(const std::vector<uint8_t>& m, int w, int h, int r) 
 
 }  // namespace
 
-double edgeChangeRatio(const std::vector<double>& f0, const std::vector<double>& f1, int w, int h) {
+double edgeChangeRatio(const std::vector<double>& f0, const std::vector<double>& f1, int w, int h,
+                       const KernelTable& k) {
   SD_PROF(kProfEcr);
-  const std::vector<uint8_t> e0 = sobelEdges(f0, w, h, 100.0), e1 = sobelEdges(f1, w, h, 100.0);
+  const std::vector<uint8_t> e0 = sobelEdges(f0, w, h, 100.0, k), e1 = sobelEdges(f1, w, h, 100.0, k);
   size_t n0 = 0, n1 = 0;
   for (size_t i = 0; i < e0.size(); i++) {
     n0 += e0[i];

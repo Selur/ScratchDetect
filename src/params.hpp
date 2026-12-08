@@ -33,7 +33,7 @@ struct Params {
   int scenecut = 4;        // temporal: scene cut rule distance in frames, -1 = no rule
   double ecr = 0.6;        // built-in scene cut detector: edge change ratio threshold
   int maskpad = 1;         // mask: horizontal padding around the estimated scratch width (pixels)
-  int opt = -1;            // -1 = best instruction set, 0 = C
+  int opt = -1;            // -1 = best, 0 = C, 1 = SSE2, 2 = SSE4.1, 3 = AVX, 4 = AVX2, 5 = NEON
 };
 
 inline Params buildParams(const Args& a) {
@@ -71,8 +71,14 @@ inline Params buildParams(const Args& a) {
   if (p.scenecut < -1 || p.scenecut > 100) bad("scenecut must be between -1..100.");
   if (!(p.ecr > 0.0 && p.ecr <= 1.0)) bad("ecr must be greater than 0 and at most 1.");
   if (p.maskpad < 0 || p.maskpad > 50) bad("maskpad must be between 0..50.");
-  if (p.opt < -1 || p.opt > 0) bad("opt must be -1 or 0.");
+  if (p.opt < -1 || p.opt > 5) bad("opt must be between -1..5.");
   return p;
+}
+
+// Error text for an opt the CPU or this build cannot run.
+inline std::string optError(int opt) {
+  static const char* const need[6] = {"", "an x86-64 CPU", "SSE4.1", "AVX", "AVX2", "an ARM64 CPU (NEON)"};
+  return "ScratchDetect: opt=" + std::to_string(opt) + " requires " + need[opt > 0 && opt < 6 ? opt : 0] + ".";
 }
 
 }  // namespace sd

@@ -8,9 +8,19 @@
 #include <cstdlib>
 #include <vector>
 
+#include "core/kernels.hpp"
 #include "core/motion.hpp"
 
 using namespace sd;
+
+namespace {
+const KernelTable& best() {
+  const KernelTable* k = nullptr;
+  Isa isa;
+  selectKernels(-1, &k, &isa);
+  return *k;
+}
+}  // namespace
 
 namespace {
 
@@ -53,7 +63,7 @@ int synthetic() {
         const double sx = Ai[0] * x + Ai[1] * y + Ai[2], sy = Ai[3] * x + Ai[4] * y + Ai[5];
         f2[size_t(y) * w + x] = texture(sx, sy) + 7 + rng.normal() * 3;
       }
-    const Affine E = estimateMotion(f1, f2, w, h);
+    const Affine E = estimateMotion(f1, f2, w, h, best());
     double err = 0;
     const double pts[5][2] = {{0.05 * w, 0.05 * h}, {0.95 * w, 0.05 * h}, {0.05 * w, 0.95 * h}, {0.95 * w, 0.95 * h},
                               {w / 2.0, h / 2.0}};
@@ -78,7 +88,7 @@ int pairs(const char* path, int w, int h) {
   while (std::fread(buf.data(), 1, buf.size(), f) == buf.size()) {
     for (size_t i = 0; i < buf.size(); i++) cur[i] = buf[i];
     if (!prev.empty()) {
-      const Affine A = estimateMotion(prev, cur, w, h);
+      const Affine A = estimateMotion(prev, cur, w, h, best());
       std::printf("%.9f %.9f %.9f %.9f %.9f %.9f\n", A[0], A[1], A[2], A[3], A[4], A[5]);
     }
     prev = cur;

@@ -9,6 +9,7 @@
 
 #include "avisynth.h"
 #include "core/analysis.hpp"
+#include "core/kernels.hpp"
 #include "core/render.hpp"
 #include "params.hpp"
 #include "props.hpp"
@@ -180,6 +181,11 @@ AVSValue __cdecl Create(AVSValue a, void*, IScriptEnvironment* env) {
     p = buildParams(AvsArgs(a));
   } catch (const std::exception& e) {
     env->ThrowError("%s", e.what());
+  }
+  {
+    const KernelTable* k = nullptr;
+    Isa isa;
+    if (!selectKernels(p.opt, &k, &isa)) env->ThrowError("%s", optError(p.opt).c_str());
   }
   return new ScratchDetectAvs(child, p, env);
 }

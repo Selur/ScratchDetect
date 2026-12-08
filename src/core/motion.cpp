@@ -18,7 +18,7 @@ struct Image {
 
 // Binomial 5-tap blur [1 4 6 4 1] / 16, edges replicated, horizontal pass first; with step 2 only the pixels of
 // even rows and columns are computed (the blur of the next pyramid level; same values as blurring everything).
-Image blur(const Image& in, int step = 1) {
+Image blur(const Image& in, const KernelTable& kt, int step = 1) {
   static const double k[5] = {1 / 16.0, 4 / 16.0, 6 / 16.0, 4 / 16.0, 1 / 16.0};
   const int w = in.w, h = in.h;
   const int ow = (w + step - 1) / step, oh = (h + step - 1) / step;
@@ -29,40 +29,37 @@ Image blur(const Image& in, int step = 1) {
   for (int y = -2; y < h + 2; y++) {
     const double* r = &in.v[size_t(cy(y)) * size_t(w)];
     double* o = &t[size_t(y + 2) * size_t(ow)];
-    for (int j = 0; j < ow; j++) {
+    // inside: 2 <= j * step <= w - 3 (kernel); outside: replicated edges
+    const int ja = std::min((2 + step - 1) / step, ow), jb = std::max(std::min(w >= 3 ? (w - 3) / step + 1 : 0, ow), ja);
+    auto edge = [&](int j) {
       const int x = j * step;
       double s = 0.0;
-      if (x >= 2 && x < w - 2) {
-        for (int i = 0; i < 5; i++) s += k[i] * r[x + i - 2];
-      } else {
-        for (int i = 0; i < 5; i++) s += k[i] * r[cx(x + i - 2)];
-      }
+      for (int i = 0; i < 5; i++) s += k[i] * r[cx(x + i - 2)];
       o[j] = s;
-    }
+    };
+    for (int j = 0; j < ja; j++) edge(j);
+    kt.tap5h(r, o, ja, jb, step, k);
+    for (int j = jb; j < ow; j++) edge(j);
   }
   Image out{ow, oh, std::vector<double>(size_t(ow) * size_t(oh))};
   for (int jy = 0; jy < oh; jy++) {
     const int y = jy * step;
     const double* rows[5];
     for (int i = 0; i < 5; i++) rows[i] = &t[size_t(y + i) * size_t(ow)];
-    double* o = &out.v[size_t(jy) * size_t(ow)];
-    for (int j = 0; j < ow; j++) {
-      double s = 0.0;
-      for (int i = 0; i < 5; i++) s += k[i] * rows[i][j];
-      o[j] = s;
-    }
+    kt.tap5v(rows, &out.v[size_t(jy) * size_t(ow)], ow, k);
   }
   return out;
 }
 
-std::vector<Image> pyramid(const Image& img, int minSize = 48) {
+std::vector<Image> pyramid(const Image& img, const KernelTable& kt, int minSize = 48) {
   std::vector<Image> levels{img};
-  while (std::min(levels.back().w, levels.back().h) >= 2 * minSize) levels.push_back(blur(levels.back(), 2));
+  while (std::min(levels.back().w, levels.back().h) >= 2 * minSize) levels.push_back(blur(levels.back(), kt, 2));
   return levels;
 }
 
 // numpy.gradient: central differences inside, one-sided at the borders.
-void gradient(const Image& img, Image& gx, Image& gy) {
+// (h >= 2 rows: interior rows divide by 2, edge rows by 1, which is exact.)
+void gradient(const Image& img, Image& gx, Image& gy, const KernelTable& kt) {
   const int w = img.w, h = img.h;
   gx = gy = Image{w, h, std::vector<double>(size_t(w) * size_t(h))};
   for (int y = 0; y < h; y++) {
@@ -71,10 +68,16 @@ void gradient(const Image& img, Image& gx, Image& gy) {
     const double* dn = y < h - 1 ? r + w : r;
     double* ox = &gx.v[size_t(y) * size_t(w)];
     double* oy = &gy.v[size_t(y) * size_t(w)];
-    for (int x = 0; x < w; x++) {
-      ox[x] = w < 2 ? 0.0 : x == 0 ? r[1] - r[0] : x == w - 1 ? r[w - 1] - r[w - 2] : (r[x + 1] - r[x - 1]) / 2.0;
-      oy[x] = h < 2 ? 0.0 : (y == 0 || y == h - 1) ? dn[x] - up[x] : (dn[x] - up[x]) / 2.0;
+    if (w < 2 || h < 2) {
+      for (int x = 0; x < w; x++) {
+        ox[x] = w < 2 ? 0.0 : x == 0 ? r[1] - r[0] : x == w - 1 ? r[w - 1] - r[w - 2] : (r[x + 1] - r[x - 1]) / 2.0;
+        oy[x] = h < 2 ? 0.0 : (y == 0 || y == h - 1) ? dn[x] - up[x] : (dn[x] - up[x]) / 2.0;
+      }
+      continue;
     }
+    kt.gradRow(up, r, dn, ox, oy, w, (y == 0 || y == h - 1) ? 1.0 : 2.0);
+    ox[0] = r[1] - r[0];
+    ox[w - 1] = r[w - 1] - r[w - 2];
   }
 }
 
@@ -137,13 +140,14 @@ Affine inverse(const Affine& a) {
   return {i00, i01, -(i00 * a[2] + i01 * a[5]), i10, i11, -(i10 * a[2] + i11 * a[5]), 0, 0, 1};
 }
 
-Affine estimateMotion(const std::vector<double>& f1, const std::vector<double>& f2, int w, int h) {
+Affine estimateMotion(const std::vector<double>& f1, const std::vector<double>& f2, int w, int h,
+                      const KernelTable& kt) {
   constexpr double kMaxPoints = 65536.0;
   const int iters = 8;
   const double margin = 0.05;
   SD_LAP_START;
-  const std::vector<Image> p1 = pyramid(blur(Image{w, h, f1}));
-  const std::vector<Image> p2 = pyramid(blur(Image{w, h, f2}));
+  const std::vector<Image> p1 = pyramid(blur(Image{w, h, f1}, kt), kt);
+  const std::vector<Image> p2 = pyramid(blur(Image{w, h, f2}, kt), kt);
   SD_LAP(kProfPyramid);
   double theta[6] = {0, 0, 0, 0, 0, 0};  // c1 a1 a2 c2 a3 a4 at the current level's scale
   double beta = 0.0;
@@ -155,7 +159,7 @@ Affine estimateMotion(const std::vector<double>& f1, const std::vector<double>& 
     const int lw = I1.w, lh = I1.h;
     const int my = int(lh * margin) + 2, mx = int(lw * margin) + 2;
     SD_LAP(kProfIrls);
-    gradient(I2, gx, gy);
+    gradient(I2, gx, gy, kt);
     SD_LAP(kProfPyramid);
     // Regular grid of at most ~kMaxPoints points: precision far below a pixel needs no more.
     const int nx0 = std::max(lw - 2 * mx, 0), ny0 = std::max(lh - 2 * my, 0);

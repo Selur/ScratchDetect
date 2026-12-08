@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "core/frame.hpp"
+#include "core/kernels.hpp"
 #include "params.hpp"
 
 namespace sd {
@@ -13,6 +14,6 @@ namespace sd {
 std::vector<double> greyImage(const Format& f, const ConstPlanes& src);
 
 // Scratch segments of a grey image (code values of format f).
-Segments spatialSegments(const std::vector<double>& grey, const Format& f, const Params& p);
+Segments spatialSegments(const std::vector<double>& grey, const Format& f, const Params& p, const KernelTable& k);
 
 }  // namespace sd
