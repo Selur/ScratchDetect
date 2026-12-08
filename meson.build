@@ -76,10 +76,15 @@ if host_machine.system() == 'windows'
   sources += windows.compile_resources('src/scratchdetect.rc', include_directories : incs)
 endif
 
-# VapourSynth only autoloads *.dylib on macOS, while Meson defaults to *.so for modules.
+# VapourSynth only autoloads *.dylib on macOS, while Meson defaults to *.so for modules. Only the host entry points
+# are exported (GCC and Clang would also export weak instances of the standard library).
 module_kwargs = {}
 if host_machine.system() == 'darwin'
-  module_kwargs += {'name_suffix' : 'dylib'}
+  module_kwargs += {'name_suffix' : 'dylib',
+                    'link_args' : ['-Wl,-exported_symbol,_VapourSynthPluginInit2', '-Wl,-exported_symbol,_AvisynthPluginInit3']}
+elif host_machine.system() != 'windows'
+  module_kwargs += {'link_args' : ['-Wl,--version-script=' + meson.current_source_dir() / 'src/exports.map'],
+                    'link_depends' : 'src/exports.map'}
 endif
 
 if get_option('python_package')
@@ -110,11 +115,12 @@ if not get_option('python_package')
   test('motion', motion_test, timeout : 300)
 
   # Not run by meson test: single-thread timing with phase breakdown, the whole analysis with N threads, the edge
-  # change ratio of consecutive frames (comparison with the reference).
+  # change ratio of consecutive frames (comparison with the reference), all results as text (comparing platforms).
   executable('bench', ['test/bench.cpp'] + core,
     include_directories : incs, link_with : kernel_libs, cpp_args : ['-DSD_PROFILE'], install : false)
   executable('bench_mt', ['test/bench_mt.cpp'] + core,
     include_directories : incs, link_with : kernel_libs, cpp_args : ['-DSD_PROFILE'], install : false)
+  executable('dump', ['test/dump.cpp'] + core, include_directories : incs, link_with : kernel_libs, install : false)
   executable('ecr_dump', ['test/ecr_dump.cpp'] + core,
     include_directories : incs, link_with : kernel_libs, install : false)
 endif
