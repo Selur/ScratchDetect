@@ -204,19 +204,36 @@ std::vector<LineSegment> exclude(std::vector<LineSegment>& segs, const Grid& g, 
 
 }  // namespace
 
-void localProbability(Grid& g, int side) {
+void localProbability(Grid& g, int side, const KernelTable& k) {
   const int w = g.w, h = g.h;
-  std::vector<double>& ii = buffer<double, TagDensityIntegral>(0);
+  // Label counts: integer sums are exact, so they equal the double sums of any order.
+  std::vector<int32_t>& ii = buffer<int32_t, TagDensityIntegral>(0);
   integral(g.b, w, h, ii);
+  const size_t W = size_t(w) + 1;
   const double floor = 1.0 / double(side * side), ceil = 1.0 - 1e-9;
   const BoxBounds up(h, -side + 1, 1), down(h, 0, side), left(w, -side + 1, 1), right(w, 0, side);
+  auto mean = [&](const BoxBounds& by, const BoxBounds& bx, int y, int x) {
+    const int y0 = by.a[size_t(y)], y1 = by.b[size_t(y)], x0 = bx.a[size_t(x)], x1 = bx.b[size_t(x)];
+    const int32_t s = (ii[size_t(y1) * W + size_t(x1)] - ii[size_t(y0) * W + size_t(x1)]) -
+                      (ii[size_t(y1) * W + size_t(x0)] - ii[size_t(y0) * W + size_t(x0)]);
+    return double(s) / double(std::max((y1 - y0) * (x1 - x0), 1));
+  };
+  // Columns whose four boxes are not clipped left or right: one kernel call per row.
+  const int xa = std::min(side - 1, w), xb = std::max(xa, w - side + 1);
   g.p.resize(size_t(w) * size_t(h));
-  for (int y = 0; y < h; y++)
-    for (int x = 0; x < w; x++) {
-      const double d = std::max(std::max(boxMean(ii, w, up, left, y, x), boxMean(ii, w, up, right, y, x)),
-                                std::max(boxMean(ii, w, down, left, y, x), boxMean(ii, w, down, right, y, x)));
-      g.p[size_t(y) * size_t(w) + size_t(x)] = std::min(std::max(d, floor), ceil);
-    }
+  for (int y = 0; y < h; y++) {
+    double* p = &g.p[size_t(y) * size_t(w)];
+    auto edge = [&](int x) {
+      const double d = std::max(std::max(mean(up, left, y, x), mean(up, right, y, x)),
+                                std::max(mean(down, left, y, x), mean(down, right, y, x)));
+      p[x] = std::min(std::max(d, floor), ceil);
+    };
+    for (int x = 0; x < xa; x++) edge(x);
+    const int ua = up.a[size_t(y)], ub = up.b[size_t(y)], da = down.a[size_t(y)], db = down.b[size_t(y)];
+    k.densityRow(&ii[size_t(ua) * W], &ii[size_t(ub) * W], &ii[size_t(da) * W], &ii[size_t(db) * W], p, xa, xb,
+                 side, double(std::max((ub - ua) * side, 1)), double(std::max((db - da) * side, 1)), floor, ceil);
+    for (int x = xb; x < w; x++) edge(x);
+  }
 }
 
 double logTail(double l, double k, double pbar) {

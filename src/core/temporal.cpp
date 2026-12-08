@@ -65,7 +65,7 @@ std::vector<bool> temporalReject(const std::vector<const Segments*>& segs, const
       g.b[o] = (x > 0 && src[o - 1]) || (x < g.w - 1 && src[o + 1]);
     }
   const int side = std::max(int(std::nearbyint(double(g.w) / double(p.box))), 1);
-  localProbability(g, side);
+  localProbability(g, side, k);
 
   // Trajectories of detections that follow the scene motion: near-vertical lines in the x-t map.
   GroupingParams gp;

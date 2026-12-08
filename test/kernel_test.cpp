@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Every kernel tier this CPU runs against the scalar C kernels on random data: the results must be bit-identical.
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -109,6 +110,44 @@ void run(const KernelTable& c, const KernelTable& k, const char* isa) {
       k.gradRow(a.data(), b.data(), cc.data(), x2.data(), y2.data(), n + 2, ydiv);
       same(x1, x2, isa, "gradRow gx", round);
       same(y1, y2, isa, "gradRow gy", round);
+    }
+    {  // kappaRow: summed-area rows of arbitrary doubles (thresholds near the deviations give ties)
+      const int a = -r.below(20), b = 1 + r.below(20), xa = -a, xb = xa + n;
+      const std::vector<double> r0 = values(r, size_t(xb + b) + 1, 2), r1 = values(r, size_t(xb + b) + 1, kind);
+      std::vector<double> dev = values(r, size_t(xb), kind);
+      const double area = double(1 + r.below(400)), kappa = 0.5 + r.uniform(), smed = double(r.below(8));
+      std::vector<uint8_t> o1(size_t(xb), 7), o2(size_t(xb), 7);
+      c.kappaRow(r0.data(), r1.data(), dev.data(), o1.data(), xa, xb, a, b, area, kappa, smed);
+      k.kappaRow(r0.data(), r1.data(), dev.data(), o2.data(), xa, xb, a, b, area, kappa, smed);
+      same(o1, o2, isa, "kappaRow", round);
+    }
+    {  // densityRow: integer summed-area rows (increasing, as real ones are)
+      const int side = 1 + r.below(40), xa = side - 1, xb = xa + n, len = xb + side + 1;
+      std::vector<int32_t> rows[4];
+      for (auto& row : rows) {
+        row.resize(size_t(len));
+        int32_t s = 0;
+        for (int32_t& e : row) e = (s += r.below(3) == 0 ? r.below(40) : 0);
+      }
+      std::vector<double> o1(size_t(xb), -1.0), o2(size_t(xb), -1.0);
+      const double aUp = double(side * (1 + r.below(side))), aDown = double(side * (1 + r.below(side)));
+      const double lo = 1.0 / double(side * side), hi = 1.0 - 1e-9;
+      c.densityRow(rows[0].data(), rows[1].data(), rows[2].data(), rows[3].data(), o1.data(), xa, xb, side, aUp,
+                   aDown, lo, hi);
+      k.densityRow(rows[0].data(), rows[1].data(), rows[2].data(), rows[3].data(), o2.data(), xa, xb, side, aUp,
+                   aDown, lo, hi);
+      same(o1, o2, isa, "densityRow", round);
+      // the C kernel against four means with std::max, as before (one division of the larger sum)
+      std::vector<double> o0(size_t(xb), -1.0);
+      for (int x = xa; x < xb; x++) {
+        auto box = [&](int ra, int rb, int x0, int x1) {
+          return double((rows[rb][size_t(x1)] - rows[ra][size_t(x1)]) - (rows[rb][size_t(x0)] - rows[ra][size_t(x0)]));
+        };
+        const double d = std::max(std::max(box(0, 1, x - side + 1, x + 1) / aUp, box(0, 1, x, x + side) / aUp),
+                                  std::max(box(2, 3, x - side + 1, x + 1) / aDown, box(2, 3, x, x + side) / aDown));
+        o0[size_t(x)] = std::min(std::max(d, lo), hi);
+      }
+      same(o0, o1, isa, "densityRow vs four means", round);
     }
     {  // scan: a line over a w x h image, with tie rows
       const int w = 8 + r.below(64), h = 8 + r.below(300);

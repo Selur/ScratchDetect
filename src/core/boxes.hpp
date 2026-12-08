@@ -8,18 +8,19 @@
 namespace sd {
 
 // Summed-area table (h+1) x (w+1) into ii: column sums first (top to bottom), then row sums (left to right).
-template <typename T>
-void integral(const std::vector<T>& v, int w, int h, std::vector<double>& ii) {
-  std::vector<double> col(size_t(w), 0.0);
+// S = double, or an integer type for integer input whose total fits it (then every sum is exact).
+template <typename T, typename S>
+void integral(const std::vector<T>& v, int w, int h, std::vector<S>& ii) {
+  std::vector<S> col(size_t(w), S(0));
   ii.resize(size_t(w + 1) * size_t(h + 1));
-  std::fill(ii.begin(), ii.begin() + (w + 1), 0.0);  // row 0
+  std::fill(ii.begin(), ii.begin() + (w + 1), S(0));  // row 0
   for (int y = 0; y < h; y++) {
     const T* r = &v[size_t(y) * size_t(w)];
-    double* o = &ii[size_t(y + 1) * size_t(w + 1)];
-    o[0] = 0.0;  // column 0
-    double s = 0.0;
+    S* o = &ii[size_t(y + 1) * size_t(w + 1)];
+    o[0] = S(0);  // column 0
+    S s = S(0);
     for (int x = 0; x < w; x++) {
-      col[size_t(x)] += double(r[x]);
+      col[size_t(x)] += S(r[x]);
       s += col[size_t(x)];
       o[x + 1] = s;
     }

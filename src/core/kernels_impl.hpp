@@ -183,8 +183,32 @@ void gradRow(const double* up, const double* r, const double* dn, double* gx, do
   for (int x = 0; x < w; x++) gy[x] = (dn[x] - up[x]) / ydiv;
 }
 
+void kappaRow(const double* r0, const double* r1, const double* dev, uint8_t* c, int xa, int xb, int a, int b,
+              double area, double kappa, double smed) {
+  for (int x = xa; x < xb; x++) {
+    const double s = ((r1[x + b] - r0[x + b]) - r1[x + a]) + r0[x + a];
+    c[x] = dev[x] >= kmax(smed, kappa * (s / area));
+  }
+}
+
+inline int32_t imax(int32_t a, int32_t b) { return a < b ? b : a; }
+
+// Box sums are exact integers, so their order does not matter; dividing two sums by the same positive area keeps
+// their order, so the larger mean is the larger sum divided once.
+void densityRow(const int32_t* ua, const int32_t* ub, const int32_t* da, const int32_t* db, double* p, int xa, int xb,
+                int side, double aUp, double aDown, double lo, double hi) {
+  for (int x = xa; x < xb; x++) {
+    const int l = x - side + 1, r = x + side;
+    const int32_t ul = (ub[x + 1] - ua[x + 1]) - (ub[l] - ua[l]), ur = (ub[r] - ua[r]) - (ub[x] - ua[x]);
+    const int32_t dl = (db[x + 1] - da[x + 1]) - (db[l] - da[l]), dr = (db[r] - da[r]) - (db[x] - da[x]);
+    const double d = kmax(double(imax(ul, ur)) / aUp, double(imax(dl, dr)) / aDown);
+    p[x] = kmin(kmax(d, lo), hi);
+  }
+}
+
 const KernelTable& table() {
-  static const KernelTable t = {tap3, roundRow, criteria, addRow, scan, scan4, sobel, tap5h, tap5v, gradRow};
+  static const KernelTable t = {tap3,  roundRow, criteria, addRow,  scan,     scan4,
+                                sobel, tap5h,    tap5v,    gradRow, kappaRow, densityRow};
   return t;
 }
 

@@ -67,6 +67,16 @@ struct KernelTable {
   // gradient of one row: gx[x] = (r[x + 1] - r[x - 1]) / 2 for x in [1, w - 1); gy[x] = (dn[x] - up[x]) / ydiv for
   // x in [0, w)
   void (*gradRow)(const double* up, const double* r, const double* dn, double* gx, double* gy, int w, double ydiv);
+  // kappa threshold of one row from summed-area rows r0 (top) and r1 (bottom), box columns [x + a, x + b) inside
+  // the row for x in [xa, xb): s = ((r1[x+b] - r0[x+b]) - r1[x+a]) + r0[x+a], c[x] = dev[x] >= max(smed, kappa *
+  // (s / area))
+  void (*kappaRow)(const double* r0, const double* r1, const double* dev, uint8_t* c, int xa, int xb, int a, int b,
+                   double area, double kappa, double smed);
+  // label density of one row from integer summed-area rows (ua, ub: rows of the upper boxes, da, db: of the lower
+  // ones), for x in [xa, xb) with all four boxes inside the row: left box columns [x - side + 1, x + 1), right box
+  // [x, x + side); p[x] = min(max(max(max(sUL, sUR) / aUp, max(sDL, sDR) / aDown), lo), hi)
+  void (*densityRow)(const int32_t* ua, const int32_t* ub, const int32_t* da, const int32_t* db, double* p, int xa,
+                     int xb, int side, double aUp, double aDown, double lo, double hi);
 };
 
 const KernelTable& kernelsC();

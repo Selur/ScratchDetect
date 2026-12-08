@@ -153,19 +153,29 @@ Segments spatialSegments(const std::vector<double>& grey, const Format& f, const
   if (p.kappa > 0) {
     std::vector<double>& ii = buffer<double, TagKappaIntegral>(0);
     integral(dev, w, h, ii);
-    const BoxBounds bx(w, -(side / 2), side / 2 + 1), by(h, -(side / 2), side / 2 + 1);
-    for (int y = 0; y < h; y++)
-      for (int x = 0; x < w; x++) {
-        const double thr = std::max(smed, p.kappa * boxMean(ii, w, by, bx, y, x));
-        c1[size_t(y) * size_t(w) + size_t(x)] = dev[size_t(y) * size_t(w) + size_t(x)] >= thr;
-      }
+    const int hs = side / 2;
+    const BoxBounds bx(w, -hs, hs + 1), by(h, -hs, hs + 1);
+    const size_t W = size_t(w) + 1;
+    // Columns whose box is not clipped left or right: constant box width and area within a row, one kernel call.
+    const int xa = std::min(hs, w), xb = std::max(xa, w - hs);
+    for (int y = 0; y < h; y++) {
+      const size_t o = size_t(y) * size_t(w);
+      auto edge = [&](int x) {
+        c1[o + size_t(x)] = dev[o + size_t(x)] >= std::max(smed, p.kappa * boxMean(ii, w, by, bx, y, x));
+      };
+      for (int x = 0; x < xa; x++) edge(x);
+      const int y0 = by.a[size_t(y)], y1 = by.b[size_t(y)];
+      k.kappaRow(&ii[size_t(y0) * W], &ii[size_t(y1) * W], &dev[o], &c1[o], xa, xb, -hs, hs + 1,
+                 double(std::max((y1 - y0) * (2 * hs + 1), 1)), p.kappa, smed);
+      for (int x = xb; x < w; x++) edge(x);
+    }
   } else {
     for (size_t i = 0; i < dev.size(); i++) c1[i] = dev[i] >= smed;
   }
   for (size_t i = 0; i < c1.size(); i++) grid.b[i] = c1[i] & c2[i];
   SD_LAP(kProfKappa);
 
-  localProbability(grid, side);
+  localProbability(grid, side, k);
   SD_LAP(kProfDensity);
 
   const double minlen = p.minlen < 1.0 ? p.minlen * h : p.minlen;
