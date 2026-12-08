@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#include "core/analysis.hpp"
+
+#include <algorithm>
+#include <cstdint>
+
+#include "core/scenecut.hpp"
+#include "core/spatial.hpp"
+#include "core/temporal.hpp"
+
+namespace sd {
+
+Analysis::Analysis(const Params& p, const Format& f, int numFrames) : p_(p), f_(f), frames_(numFrames) {
+  // Results are small (a few KB per frame); keep several windows' worth for out-of-order and parallel requests.
+  capacity_ = size_t(8 * (4 * p.tradius + 1) + 64);
+}
+
+std::pair<int, int> Analysis::requestRange(int n) const {
+  // The window is shifted to stay inside the shot, so it can reach 2R frames on either side.
+  const int r = 2 * p_.tradius;
+  return {std::max(0, n - r), std::min(frames_ - 1, n + r)};
+}
+
+std::vector<int> Analysis::prepare(int n, Pin& pin) {
+  if (p_.tradius == 0) return {n};
+  const auto [a, b] = requestRange(n);
+  std::vector<uint8_t> need(size_t(b - a + 1), 0);
+  need[size_t(n - a)] = 1;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (int t = a; t <= b; t++) {
+      const size_t i = size_t(t - a);
+      if (auto it = segs_.map.find(t); it != segs_.map.end()) {
+        pin.segs.emplace(t, it->second);
+      } else {
+        need[i] = 1;
+      }
+      if (t < b) {
+        if (auto it = motion_.map.find(t); it != motion_.map.end()) {
+          pin.motion.emplace(t, it->second);
+        } else {
+          need[i] = need[i + 1] = 1;
+        }
+      }
+      if (t > a) {
+        if (auto it = cut_.map.find(t); it != cut_.map.end()) {
+          pin.cut.emplace(t, it->second);
+        } else {
+          need[i - 1] = need[i] = 1;
+        }
+      }
+    }
+  }
+  std::vector<int> frames;
+  for (int t = a; t <= b; t++)
+    if (need[size_t(t - a)]) frames.push_back(t);
+  return frames;
+}
+
+template <typename V>
+V Analysis::cached(Cache<V>& c, const std::unordered_map<int, std::shared_future<V>>* pinned, int key,
+                   const std::function<V()>& compute) {
+  if (pinned) {
+    const auto it = pinned->find(key);
+    if (it != pinned->end()) return it->second.get();
+  }
+  std::promise<V> promise;
+  std::unique_lock<std::mutex> lock(mutex_);
+  const auto it = c.map.find(key);
+  if (it != c.map.end()) {
+    const std::shared_future<V> f = it->second;
+    lock.unlock();  // wait for the computing thread without holding the lock
+    return f.get();
+  }
+  c.map.emplace(key, promise.get_future().share());
+  c.order.push_back(key);
+  while (c.order.size() > capacity_) {
+    c.map.erase(c.order.front());  // waiting threads keep their own copy of the future
+    c.order.pop_front();
+  }
+  lock.unlock();
+  try {
+    V v = compute();
+    promise.set_value(v);
+    return v;
+  } catch (...) {
+    promise.set_exception(std::current_exception());
+    throw;
+  }
+}
+
+const std::vector<double>& Analysis::grey(int t, FrameSource& src, Greys& local) {
+  auto it = local.find(t);
+  if (it == local.end()) it = local.emplace(t, greyImage(f_, src.planes(t))).first;
+  return it->second;
+}
+
+std::vector<double> Analysis::byteScale(const std::vector<double>& g) const {
+  const double k = f_.fp ? 255.0 : 1.0 / double(1 << (f_.bits - 8));  // to 8-bit grey levels, as in spatialSegments
+  std::vector<double> out(g);
+  if (k != 1.0)
+    for (double& v : out) v *= k;
+  return out;
+}
+
+Segments Analysis::segmentsOf(int t, FrameSource& src, Greys& local, const Pin* pin) {
+  return cached<Segments>(segs_, pin ? &pin->segs : nullptr, t, [&] { return spatialSegments(grey(t, src, local), f_, p_); });
+}
+
+Affine Analysis::motionOf(int t, FrameSource& src, Greys& local, const Pin* pin) {
+  return cached<Affine>(motion_, pin ? &pin->motion : nullptr, t, [&] {
+    return estimateMotion(byteScale(grey(t, src, local)), byteScale(grey(t + 1, src, local)), f_.width, f_.height);
+  });
+}
+
+bool Analysis::cutBefore(int t, FrameSource& src, Greys& local, const Pin* pin) {
+  return cached<bool>(cut_, pin ? &pin->cut : nullptr, t, [&] {
+    const int prop = src.sceneChange(t);
+    if (prop >= 0) return prop == 1;
+    return edgeChangeRatio(byteScale(grey(t - 1, src, local)), byteScale(grey(t, src, local)), f_.width,
+                           f_.height) >= p_.ecr;
+  });
+}
+
+Segments Analysis::process(int n, FrameSource& src, const Pin* pin) {
+  Greys local;
+  if (p_.tradius == 0) return spatialSegments(grey(n, src, local), f_, p_);
+
+  // Results are computed from n outward, so that parallel requests for neighbouring frames start on different
+  // frames instead of all waiting for the thread that claimed the lowest one.
+  auto outward = [n](int lo, int hi) {
+    std::vector<int> order;
+    for (int d = 0; n - d >= lo || n + d <= hi; d++) {
+      if (n + d <= hi && n + d >= lo) order.push_back(n + d);
+      if (d && n - d >= lo && n - d <= hi) order.push_back(n - d);
+    }
+    return order;
+  };
+
+  // Shot of n inside the reachable range [a, b]: scene cuts between all its frames.
+  const int R = p_.tradius;
+  const auto [a, b] = requestRange(n);
+  std::vector<uint8_t> cut(size_t(b - a + 1), 0);  // cut[t - a]: cut between t-1 and t
+  for (int t : outward(a + 1, b)) cut[size_t(t - a)] = cutBefore(t, src, local, pin);
+  int s0 = a, s1 = b;
+  bool startCut = false, endCut = false;
+  for (int t = n; t > a; t--)
+    if (cut[size_t(t - a)]) {
+      s0 = t;
+      startCut = true;
+      break;
+    }
+  for (int t = n + 1; t <= b; t++)
+    if (cut[size_t(t - a)]) {
+      s1 = t - 1;
+      endCut = true;
+      break;
+    }
+
+  // 2R+1 frames inside the shot, shifted at its borders.
+  Window win;
+  win.ref = n;
+  win.lo = std::max(s0, std::min(n - R, s1 - 2 * R));
+  win.hi = std::min(s1, std::max(n + R, s0 + 2 * R));
+  win.wholeShot = startCut && endCut && win.lo == s0 && win.hi == s1;
+
+  std::vector<Segments> segs(size_t(win.hi - win.lo + 1));
+  for (int t : outward(win.lo, win.hi)) segs[size_t(t - win.lo)] = segmentsOf(t, src, local, pin);
+  std::vector<const Segments*> ptrs;
+  for (const Segments& s : segs) ptrs.push_back(&s);
+  std::vector<Affine> motions(size_t(win.hi - win.lo));
+  for (int t : outward(win.lo, win.hi - 1)) motions[size_t(t - win.lo)] = motionOf(t, src, local, pin);
+
+  Segments out = segs[size_t(n - win.lo)];
+  const std::vector<bool> rej = temporalReject(ptrs, motions, f_.width, win, p_);
+  for (size_t i = 0; i < out.size(); i++) out[i].rejected = rej[i];
+  return out;
+}
+
+}  // namespace sd

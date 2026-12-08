@@ -32,6 +32,10 @@ struct GroupingParams {
   int houghMin = 3;        // minimum detected pixels on an analysed line
 };
 
+// Background model: label probability = maximum detection density of the four side x side squares that have the
+// pixel as a corner, clipped to [1 / side^2, 1 - 1e-9]. Fills g.p from g.b.
+void localProbability(Grid& g, int side);
+
 // log of Hoeffding's bound H(l, k) for mean probability pbar (0 where k <= l * pbar).
 double logTail(double l, double k, double pbar);
 

@@ -1,7 +1,8 @@
 # ScratchDetect — line scratch detection in films for AviSynth+ and VapourSynth
 
-> **Status: in development.** The spatial (per-frame) detection works; the temporal step is not implemented yet, so
-> `tradius`, `mthresh`, `tmaxangle`, `scenecut` and `ecr` have no effect and `ScratchRejected` is always 0.
+> **Status: in development.** Spatial detection and the temporal step work; speed is not optimised yet (no SIMD),
+> and the temporal step needs about one motion estimate per frame (tens of ms at SD, a few hundred at 1080p on one
+> thread).
 
 ScratchDetect finds vertical line scratches in old film scans: thin bright or dark lines that run roughly vertically
 and stay in place for several frames. It reports each scratch as a segment (start, end, certainty, width) in frame
@@ -18,6 +19,9 @@ in Films", IEEE Transactions on Image Processing 23(3), 2014
 - **Temporal step:** the dominant (affine) scene motion is estimated; detections that move with the scene are thin
   vertical objects of the picture (ropes, poles, edges), not scratches, and are rejected.
 
+The temporal window stays inside the shot (it never crosses a scene cut and is shifted at shot borders), and
+results per frame are cached, so each source frame is analysed once however many windows contain it.
+
 This is an independent implementation written from the paper; it differs from it in two places: a noise-aware pixel
 threshold (`kappa`), and a temporal window of ±`tradius` frames around each frame instead of one pass over the whole
 sequence, so the filter works with seeking and chunked encoding.
@@ -31,7 +35,9 @@ One plugin binary serves both AviSynth+ and VapourSynth on Windows, Linux and ma
 | AviSynth+ (3.7.3+) | planar Y, YUV(A), RGB(A): 8, 10, 12, 14, 16 bit, 32 bit float |
 | VapourSynth (API 4, R55+) | Gray, YUV, RGB: 8-16 bit, 32 bit float |
 
-Detection uses the luma (Gray, YUV) or a luma computed from RGB. Packed formats (YUY2, RGB24/32 in AviSynth+) and
+Detection uses the luma (Gray, YUV) or a luma computed from RGB. Thresholds are in 8-bit grey levels; integer
+input of higher bit depths is scaled by bit shift (as limited-range depth conversions do), float by 1/255, so the
+same picture gives the same detections at every bit depth. Packed formats (YUY2, RGB24/32 in AviSynth+) and
 16 bit half float are not supported. Alpha is passed through.
 
 ## Usage
@@ -67,7 +73,7 @@ print(p['ScratchCount'], p.get('ScratchSegments'))
 | `mthresh` | float | 10 | temporal: a detection is rejected only if the scene moved at least this far (pixels) |
 | `tmaxangle` | float | 5 | temporal: maximum drift of a detection against the scene motion (degrees in the x-t map) |
 | `scenecut` | int | 4 | temporal: detections that start and end within this many frames of scene cuts are rejected; -1 = off |
-| `ecr` | float | 0.6 | built-in scene cut detection (edge change ratio) threshold |
+| `ecr` | float | 0.6 | built-in scene cut detection (edge change ratio) threshold; used where the frames carry no `_SceneChangePrev`/`_SceneChangeNext` |
 | `maskpad` | int | 1 | mask: pixels added on both sides of the estimated scratch width |
 | `opt` | int | -1 | -1 = best instruction set, 0 = C |
 

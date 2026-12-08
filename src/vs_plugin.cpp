@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // VapourSynth (API 4) interface: scratchdetect.ScratchDetect. Gray, YUV and RGB, 8-16 bit integer and 32 bit float.
+#include <algorithm>
 #include <memory>
+#include <vector>
 #include <stdexcept>
 #include <string>
 
 #include "VSHelper4.h"
 #include "VapourSynth4.h"
-#include "core/detector.hpp"
+#include "core/analysis.hpp"
 #include "core/render.hpp"
 #include "params.hpp"
 #include "props.hpp"
@@ -20,7 +22,7 @@ struct FilterData {
   VSNode* node = nullptr;
   Params p;
   Format f;
-  std::unique_ptr<Detector> detector;
+  std::unique_ptr<Analysis> analysis;
 };
 
 class VsArgs : public Args {
@@ -39,22 +41,80 @@ class VsArgs : public Args {
   const VSAPI* vsapi_;
 };
 
-const VSFrame* VS_CC getFrame(int n, int reason, void* instance, void**, VSFrameContext* ctx, VSCore* core,
-                              const VSAPI* vsapi) {
+// Frames of the requested range, fetched on first use.
+class VsSource : public FrameSource {
+ public:
+  VsSource(const FilterData* d, int first, int last, std::vector<int> requested, VSFrameContext* ctx,
+           const VSAPI* vsapi)
+      : d_(d), first_(first), frames_(size_t(last - first + 1), nullptr), requested_(std::move(requested)),
+        ctx_(ctx), vsapi_(vsapi) {}
+  ~VsSource() override {
+    for (const VSFrame* f : frames_) vsapi_->freeFrame(f);
+  }
+  const VSFrame* frame(int t) {
+    if (!std::binary_search(requested_.begin(), requested_.end(), t))
+      throw std::runtime_error("internal error: frame " + std::to_string(t) + " was not requested");
+    const VSFrame*& f = frames_[size_t(t - first_)];
+    if (!f) f = vsapi_->getFrameFilter(t, d_->node, ctx_);
+    return f;
+  }
+  ConstPlanes planes(int t) override {
+    const VSFrame* f = frame(t);
+    ConstPlanes p;
+    for (int i = 0; i < d_->f.planes; i++) {
+      p.ptr[i] = vsapi_->getReadPtr(f, i);
+      p.stride[i] = vsapi_->getStride(f, i);
+    }
+    return p;
+  }
+  int sceneChange(int t) override {
+    int err = 0;
+    const int64_t prev = vsapi_->mapGetInt(vsapi_->getFramePropertiesRO(frame(t)), "_SceneChangePrev", 0, &err);
+    if (!err) return prev ? 1 : 0;
+    const int64_t next = vsapi_->mapGetInt(vsapi_->getFramePropertiesRO(frame(t - 1)), "_SceneChangeNext", 0, &err);
+    if (!err) return next ? 1 : 0;
+    return -1;
+  }
+
+ private:
+  const FilterData* d_;
+  int first_;
+  std::vector<const VSFrame*> frames_;
+  std::vector<int> requested_;  // sorted
+  VSFrameContext* ctx_;
+  const VSAPI* vsapi_;
+};
+
+// State of one request between arInitial and arAllFramesReady.
+struct Request {
+  Analysis::Pin pin;
+  std::vector<int> frames;  // requested, sorted
+};
+
+const VSFrame* VS_CC getFrame(int n, int reason, void* instance, void** frameData, VSFrameContext* ctx,
+                              VSCore* core, const VSAPI* vsapi) {
   auto* d = static_cast<FilterData*>(instance);
   if (reason == arInitial) {
-    vsapi->requestFrameFilter(n, d->node, ctx);
+    auto* req = new Request;
+    req->frames = d->analysis->prepare(n, req->pin);
+    for (int t : req->frames) vsapi->requestFrameFilter(t, d->node, ctx);
+    *frameData = req;
     return nullptr;
   }
+  std::unique_ptr<Request> req(static_cast<Request*>(*frameData));
+  *frameData = nullptr;
   if (reason != arAllFramesReady) return nullptr;
 
-  const VSFrame* src = vsapi->getFrameFilter(n, d->node, ctx);
-  ConstPlanes in;
-  for (int i = 0; i < d->f.planes; i++) {
-    in.ptr[i] = vsapi->getReadPtr(src, i);
-    in.stride[i] = vsapi->getStride(src, i);
+  const auto [first, last] = d->analysis->requestRange(n);
+  VsSource source(d, first, last, req->frames, ctx, vsapi);
+  Segments segs;
+  try {
+    segs = d->analysis->process(n, source, &req->pin);
+  } catch (const std::exception& e) {
+    vsapi->setFilterError((std::string("ScratchDetect: ") + e.what()).c_str(), ctx);
+    return nullptr;
   }
-  const Segments segs = d->detector->spatial(in);
+  const VSFrame* src = vsapi->addFrameRef(source.frame(n));
 
   VSFrame* dst;
   if (d->p.mode == 0) {
@@ -119,12 +179,12 @@ void VS_CC create(const VSMap* in, VSMap* out, void*, VSCore* core, const VSAPI*
     f.ssw = vf.subSamplingW;
     f.ssh = vf.subSamplingH;
     f.planes = vf.numPlanes;
-    d->detector = std::make_unique<Detector>(d->p, f);
+    d->analysis = std::make_unique<Analysis>(d->p, f, vi->numFrames);
   } catch (const std::exception& ex) {
     return fail(ex.what());
   }
 
-  VSFilterDependency deps[1] = {{d->node, rpStrictSpatial}};
+  VSFilterDependency deps[1] = {{d->node, d->p.tradius ? rpGeneral : rpStrictSpatial}};
   vsapi->createVideoFilter(out, "ScratchDetect", vi, getFrame, freeFilter, fmParallel, deps, 1, d.release(), core);
 }
 

@@ -5,9 +5,10 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 
 #include "avisynth.h"
-#include "core/detector.hpp"
+#include "core/analysis.hpp"
 #include "core/render.hpp"
 #include "params.hpp"
 #include "props.hpp"
@@ -20,6 +21,42 @@ namespace {
 const char* const kSignature =
     "c[mode]i[tradius]i[eps]f[smed]f[savg]f[kappa]f[box]i[maxangle]f[minlen]f[exclusion]i[mthresh]f[tmaxangle]f"
     "[scenecut]i[ecr]f[maskpad]i[opt]i";
+
+// Source frames of one request, fetched on first use (frames already analysed are not fetched again).
+class AvsSource : public FrameSource {
+ public:
+  AvsSource(PClip child, const int* planes, int nplanes, IScriptEnvironment* env)
+      : child_(child), planes_(planes), nplanes_(nplanes), env_(env) {}
+  PVideoFrame frame(int t) {
+    auto it = frames_.find(t);
+    if (it == frames_.end()) it = frames_.emplace(t, child_->GetFrame(t, env_)).first;
+    return it->second;
+  }
+  ConstPlanes planes(int t) override {
+    PVideoFrame f = frame(t);
+    ConstPlanes p;
+    for (int i = 0; i < nplanes_; i++) {
+      p.ptr[i] = f->GetReadPtr(planes_[i]);
+      p.stride[i] = f->GetPitch(planes_[i]);
+    }
+    return p;
+  }
+  int sceneChange(int t) override {
+    int err = 0;
+    const int64_t prev = env_->propGetInt(env_->getFramePropsRO(frame(t)), "_SceneChangePrev", 0, &err);
+    if (!err) return prev ? 1 : 0;
+    const int64_t next = env_->propGetInt(env_->getFramePropsRO(frame(t - 1)), "_SceneChangeNext", 0, &err);
+    if (!err) return next ? 1 : 0;
+    return -1;
+  }
+
+ private:
+  PClip child_;
+  const int* planes_;
+  int nplanes_;
+  IScriptEnvironment* env_;
+  std::unordered_map<int, PVideoFrame> frames_;
+};
 
 class ScratchDetectAvs : public GenericVideoFilter {
  public:
@@ -38,17 +75,13 @@ class ScratchDetectAvs : public GenericVideoFilter {
     static const int yuv[3] = {PLANAR_Y, PLANAR_U, PLANAR_V};
     static const int rgb[3] = {PLANAR_R, PLANAR_G, PLANAR_B};
     for (int i = 0; i < 3; i++) planes_[i] = f_.family == Family::RGB ? rgb[i] : yuv[i];
-    detector_ = std::make_unique<Detector>(p_, f_);
+    analysis_ = std::make_unique<Analysis>(p_, f_, vi.num_frames);
   }
 
   PVideoFrame __stdcall GetFrame(int n, IScriptEnvironment* env) override {
-    PVideoFrame src = child->GetFrame(n, env);
-    ConstPlanes in;
-    for (int i = 0; i < f_.planes; i++) {
-      in.ptr[i] = src->GetReadPtr(planes_[i]);
-      in.stride[i] = src->GetPitch(planes_[i]);
-    }
-    const Segments segs = detector_->spatial(in);
+    AvsSource source(child, planes_, f_.planes, env);
+    const Segments segs = analysis_->process(n, source);
+    PVideoFrame src = source.frame(n);
 
     PVideoFrame dst;
     if (p_.mode == 0) {
@@ -97,7 +130,7 @@ class ScratchDetectAvs : public GenericVideoFilter {
   Params p_;
   Format f_;
   int planes_[3] = {PLANAR_Y, PLANAR_U, PLANAR_V};
-  std::unique_ptr<Detector> detector_;
+  std::unique_ptr<Analysis> analysis_;
 };
 
 // Named access to the positional AVSValue array, indexed by the signature.

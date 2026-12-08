@@ -189,11 +189,96 @@ def test_request_order():
     check(forward == backward, 'same segments for any request order')
 
 
+def scene(frames, pan, seed, pole=None, scratch=None, width=320, height=240):
+    """Gray8 scene panning left by `pan` px per frame; pole: dark line at scene x (moves with the scene);
+    scratch: dark line at a fixed frame x (on the film)."""
+    clip = core.std.BlankClip(width=width, height=height, format=vs.GRAY8, length=frames)
+
+    def fill(n, f):
+        out = f.copy()
+        yy, xx = np.mgrid[0:height, 0:width].astype(np.float64)
+        sx = xx + pan * n
+        base = 0.5 + 0.15 * np.sin(sx / 17.0 + seed) * np.cos(yy / 23.0) + 0.08 * np.sin(sx / 5.0 + yy / 7.0 + seed)
+        base += np.random.default_rng(seed * 1000 + n).normal(0, 0.01, base.shape)
+        if pole is not None:
+            x = int(round(pole - pan * n))
+            base[:, x:x + 2] -= 0.08
+        if scratch is not None:
+            base[:, scratch:scratch + 2] -= 0.08
+        np.asarray(out[0])[...] = np.round(np.clip(base, 0, 1) * 255).astype(np.uint8)
+        return out
+
+    return core.std.ModifyFrame(clip, clip, fill)
+
+
+def near(segs, x, tol=4):
+    return [s for s in segs if abs((s[0] + s[2]) / 2 - x) <= tol]
+
+
+def test_temporal():
+    # Scene pans 1 px per frame: the pole moves with it (rejected once the scene moved 10 px inside the window),
+    # the scratch stays (kept).
+    src = scene(60, 1, 3, pole=230, scratch=96)
+    sd = core.scratchdetect.ScratchDetect(src, mode=2, tradius=25)
+    sp = core.scratchdetect.ScratchDetect(src, mode=2, tradius=0)
+    for n in (20, 30, 40):
+        with sd.get_frame(n) as f, sp.get_frame(n) as g:
+            kept, spatial = segments(f), segments(g)
+            pole = 230 - n + 0.5
+            check(near(spatial, pole) and near(spatial, 96.5), f'frame {n}: pole and scratch detected per frame')
+            check(near(kept, 96.5), f'frame {n}: scratch kept by the temporal step')
+            check(not near(kept, pole), f'frame {n}: pole moving with the scene rejected')
+            check(f.props['ScratchRejected'] >= 1, f'frame {n}: ScratchRejected counts the pole')
+            check(f.props['ScratchRejected'] + len(kept) == len(spatial), f'frame {n}: kept + rejected = spatial')
+
+    # Same results for any request order and thread count.
+    def run(order, threads):
+        old = core.num_threads
+        core.num_threads = threads
+        sd = core.scratchdetect.ScratchDetect(src, mode=2, tradius=25)
+        res = {n: (segments(sd.get_frame(n)), sd.get_frame(n).props['ScratchRejected']) for n in order}
+        core.num_threads = old
+        return [res[n] for n in range(60)]
+
+    ref = run(range(60), 1)
+    check(run(reversed(range(60)), 1) == ref, 'temporal: same result in reverse order')
+    check(run(np.random.default_rng(5).permutation(60).tolist(), 1) == ref, 'temporal: same result in random order')
+    sd = core.scratchdetect.ScratchDetect(src, mode=2, tradius=25)
+    check([(segments(f), f.props['ScratchRejected']) for f in sd.frames()] == ref, 'temporal: same result threaded')
+
+
+def test_scene_cuts():
+    # Short static shot with a pole between two cuts (frame properties): the pole does not move, so only the scene
+    # cut rule can reject it.
+    def mark(c, first):
+        head = core.std.SetFrameProps(c[0], _SceneChangePrev=1 if first else 0)
+        return head + core.std.SetFrameProps(c[1:], _SceneChangePrev=0)
+
+    a = mark(scene(20, 1, 1), False)
+    b = mark(scene(30, 0, 2, pole=150), True)
+    c = mark(scene(30, 1, 4), True)
+    clip = a + b + c
+    for rule, rejected in ((4, True), (-1, False)):
+        sd = core.scratchdetect.ScratchDetect(clip, mode=2, tradius=25, scenecut=rule)
+        for n in (22, 35, 47):
+            with sd.get_frame(n) as f:
+                kept = near(segments(f), 150.5)
+                check(bool(kept) != rejected, f'scenecut={rule} frame {n}: static pole in a short shot '
+                                              f'{"rejected" if rejected else "kept"}')
+    # Without properties the edge change ratio finds the same cuts.
+    plain = core.std.RemoveFrameProps(clip, '_SceneChangePrev')
+    sd = core.scratchdetect.ScratchDetect(plain, mode=2, tradius=25)
+    with sd.get_frame(35) as f:
+        check(not near(segments(f), 150.5), 'cuts from the edge change ratio: static pole rejected')
+
+
 test_formats_and_modes()
 test_properties_kept()
 test_invalid()
 test_detection()
 test_mask_and_mark()
 test_request_order()
+test_temporal()
+test_scene_cuts()
 print('failures:', failures)
 sys.exit(1 if failures else 0)

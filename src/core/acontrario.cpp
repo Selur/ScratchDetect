@@ -6,6 +6,8 @@
 #include <queue>
 #include <tuple>
 
+#include "core/boxes.hpp"
+
 namespace sd {
 
 namespace {
@@ -151,6 +153,21 @@ std::vector<LineSegment> exclude(std::vector<LineSegment>& segs, const Grid& g, 
 }
 
 }  // namespace
+
+void localProbability(Grid& g, int side) {
+  const int w = g.w, h = g.h;
+  const std::vector<double> ii = integral(g.b, w, h);
+  const double floor = 1.0 / double(side * side), ceil = 1.0 - 1e-9;
+  g.p.resize(size_t(w) * size_t(h));
+  for (int y = 0; y < h; y++)
+    for (int x = 0; x < w; x++) {
+      const double d = std::max(std::max(boxMean(ii, w, h, y - side + 1, y + 1, x - side + 1, x + 1),
+                                         boxMean(ii, w, h, y - side + 1, y + 1, x, x + side)),
+                                std::max(boxMean(ii, w, h, y, y + side, x - side + 1, x + 1),
+                                         boxMean(ii, w, h, y, y + side, x, x + side)));
+      g.p[size_t(y) * size_t(w) + size_t(x)] = std::min(std::max(d, floor), ceil);
+    }
+}
 
 double logTail(double l, double k, double pbar) {
   pbar = std::min(std::max(pbar, 1e-12), 1.0 - 1e-12);

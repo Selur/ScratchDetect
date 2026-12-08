@@ -6,9 +6,12 @@ project('ScratchDetect', 'cpp',
 
 sources = [
   'src/core/acontrario.cpp',
-  'src/core/detector.cpp',
+  'src/core/analysis.cpp',
+  'src/core/motion.cpp',
   'src/core/render.cpp',
+  'src/core/scenecut.cpp',
   'src/core/spatial.cpp',
+  'src/core/temporal.cpp',
   'src/avs_plugin.cpp',
   'src/vs_plugin.cpp',
 ]
@@ -55,3 +58,12 @@ shared_module('ScratchDetect', sources,
   gnu_symbol_visibility : 'hidden',
   kwargs : module_kwargs
 )
+
+# Motion estimator on known synthetic warps (meson test); not part of wheel builds.
+if not get_option('python_package')
+  motion_test = executable('motion_test', ['test/motion_test.cpp', 'src/core/motion.cpp'],
+    include_directories : incs,
+    install : false
+  )
+  test('motion', motion_test, timeout : 300)
+endif

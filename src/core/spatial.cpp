@@ -6,6 +6,7 @@
 #include <cstring>
 
 #include "core/acontrario.hpp"
+#include "core/boxes.hpp"
 
 namespace sd {
 
@@ -62,39 +63,6 @@ std::vector<double> gauss3(const std::vector<double>& in, int w, int h) {
   return out;
 }
 
-// Summed-area table (h+1) x (w+1): column sums first, then row sums.
-std::vector<double> integral(const std::vector<double>& v, int w, int h) {
-  std::vector<double> col(size_t(w) * size_t(h));
-  for (int x = 0; x < w; x++) {
-    double s = 0.0;
-    for (int y = 0; y < h; y++) {
-      s += v[size_t(y) * size_t(w) + size_t(x)];
-      col[size_t(y) * size_t(w) + size_t(x)] = s;
-    }
-  }
-  std::vector<double> ii(size_t(w + 1) * size_t(h + 1), 0.0);
-  for (int y = 0; y < h; y++) {
-    double s = 0.0;
-    for (int x = 0; x < w; x++) {
-      s += col[size_t(y) * size_t(w) + size_t(x)];
-      ii[size_t(y + 1) * size_t(w + 1) + size_t(x + 1)] = s;
-    }
-  }
-  return ii;
-}
-
-// Mean over [y0, y1) x [x0, x1), clipped to the image; empty boxes count as area 1.
-double boxMean(const std::vector<double>& ii, int w, int h, int y0, int y1, int x0, int x1) {
-  y0 = std::min(std::max(y0, 0), h);
-  y1 = std::min(std::max(y1, 0), h);
-  x0 = std::min(std::max(x0, 0), w);
-  x1 = std::min(std::max(x1, 0), w);
-  const size_t W = size_t(w) + 1;
-  const double s = ii[size_t(y1) * W + size_t(x1)] - ii[size_t(y0) * W + size_t(x1)] - ii[size_t(y1) * W + size_t(x0)] +
-                   ii[size_t(y0) * W + size_t(x0)];
-  return s / double(std::max((y1 - y0) * (x1 - x0), 1));
-}
-
 // Horizontal run of c1 pixels through (x, y): its width, 0 if (x, y) is not a c1 pixel.
 int runWidth(const std::vector<uint8_t>& c1, int w, int x, int y, int cap) {
   const uint8_t* r = &c1[size_t(y) * size_t(w)];
@@ -121,12 +89,18 @@ std::vector<double> greyImage(const Format& f, const ConstPlanes& src) {
 
 Segments spatialSegments(const std::vector<double>& grey, const Format& f, const Params& p) {
   const int w = f.width, h = f.height;
-  const double scale = f.fp ? 1.0 / 255.0 : double((1 << f.bits) - 1) / 255.0;  // 8-bit grey level -> code values
+  // 8-bit grey level -> code values: bit shift for integer formats (as limited-range depth conversions do), 1/255 for
+  // float.
+  const double scale = f.fp ? 1.0 / 255.0 : double(1 << (f.bits - 8));
 
-  // Gaussian, rounded to code values for integer formats (Matlab imfilter on integer images).
+  // Gaussian, rounded to whole 8-bit grey levels at every bit depth (Matlab imfilter on 8-bit images; the
+  // thresholds are in 8-bit grey levels, and faint scratches of 2-4 levels depend on this quantisation).
   std::vector<double> g = gauss3(grey, w, h);
-  if (!f.fp)
+  if (scale == 1.0) {
     for (double& v : g) v = std::nearbyint(v);
+  } else {
+    for (double& v : g) v = std::nearbyint(v / scale) * scale;
+  }
 
   // c1: distance to the median of x-2, x-1, x+1, x+2; c2: left/right means (x-5..x-3, x+3..x+5) alike.
   std::vector<double> dev(size_t(w) * size_t(h));
@@ -164,21 +138,7 @@ Segments spatialSegments(const std::vector<double>& grey, const Format& f, const
   }
   for (size_t i = 0; i < c1.size(); i++) grid.b[i] = c1[i] & c2[i];
 
-  // Background model: maximum detection density of the four side x side squares with the pixel as a corner.
-  {
-    std::vector<double> bd(grid.b.begin(), grid.b.end());
-    const std::vector<double> ii = integral(bd, w, h);
-    const double floor = 1.0 / double(side * side), ceil = 1.0 - 1e-9;
-    grid.p.resize(size_t(w) * size_t(h));
-    for (int y = 0; y < h; y++)
-      for (int x = 0; x < w; x++) {
-        const double d = std::max(std::max(boxMean(ii, w, h, y - side + 1, y + 1, x - side + 1, x + 1),
-                                           boxMean(ii, w, h, y - side + 1, y + 1, x, x + side)),
-                                  std::max(boxMean(ii, w, h, y, y + side, x - side + 1, x + 1),
-                                           boxMean(ii, w, h, y, y + side, x, x + side)));
-        grid.p[size_t(y) * size_t(w) + size_t(x)] = std::min(std::max(d, floor), ceil);
-      }
-  }
+  localProbability(grid, side);
 
   const double minlen = p.minlen < 1.0 ? p.minlen * h : p.minlen;
   GroupingParams gp;
@@ -198,6 +158,13 @@ Segments spatialSegments(const std::vector<double>& grey, const Format& f, const
     o.x1 = float(s.xs.back());
     o.y1 = float(s.ys.back());
     o.lognfa = float(s.lnfa / std::log(10.0));
+    long long sx = 0, sy = 0;
+    for (size_t q = 0; q < s.ys.size(); q++) {
+      sx += s.xs[q];
+      sy += s.ys[q];
+    }
+    o.cx = double(sx) / double(s.ys.size());
+    o.cy = double(sy) / double(s.ys.size());
     widths.clear();
     for (size_t q = 0; q < s.ys.size(); q++) {
       const int wd = runWidth(c1, w, s.xs[q], s.ys[q], 15);

@@ -40,6 +40,7 @@ struct Segment {
   float lognfa = 0;  // log10 of the number of false alarms (more negative = more certain)
   float width = 1;   // estimated scratch width in pixels
   bool rejected = false;  // rejected by the temporal step
+  double cx = 0, cy = 0;  // mean position of the segment's pixels (temporal step)
 };
 
 using Segments = std::vector<Segment>;

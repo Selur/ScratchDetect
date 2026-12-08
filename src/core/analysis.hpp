@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Per-clip analysis: spatial detection of every frame, scene motion and scene cuts between consecutive frames, and
+// the temporal decision in a window around each frame. Results per frame and per frame pair are cached (they depend
+// only on the source frames), so a frame is analysed once however many windows contain it.
+#pragma once
+
+#include <deque>
+#include <functional>
+#include <future>
+#include <mutex>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include "core/frame.hpp"
+#include "core/motion.hpp"
+#include "params.hpp"
+
+namespace sd {
+
+// Access to the source frames of one request. Thread-confined: one instance per getFrame call.
+class FrameSource {
+ public:
+  virtual ~FrameSource() = default;
+  virtual ConstPlanes planes(int t) = 0;
+  // Scene change before frame t from frame properties (_SceneChangePrev of t, _SceneChangeNext of t-1):
+  // 1 = cut, 0 = no cut, -1 = no property.
+  virtual int sceneChange(int t) = 0;
+};
+
+class Analysis {
+ public:
+  // Cache entries held for one request: present when its frames were requested, so they cannot be evicted before
+  // the request is processed.
+  struct Pin {
+    std::unordered_map<int, std::shared_future<Segments>> segs;
+    std::unordered_map<int, std::shared_future<Affine>> motion;
+    std::unordered_map<int, std::shared_future<bool>> cut;
+  };
+
+  Analysis(const Params& p, const Format& f, int numFrames);
+
+  // Source frames a request for frame n may need (inclusive).
+  std::pair<int, int> requestRange(int n) const;
+
+  // Frames to fetch for frame n: n itself and the frames of every result in requestRange(n) that is not cached;
+  // the cached ones are pinned.
+  std::vector<int> prepare(int n, Pin& pin);
+
+  // Segments of frame n, with the temporal rejection flags. With a pin, src only needs the frames prepare returned.
+  Segments process(int n, FrameSource& src, const Pin* pin = nullptr);
+
+ private:
+  // Results by frame; an entry exists from the moment one thread starts computing it, other threads wait for it.
+  template <typename V>
+  struct Cache {
+    std::unordered_map<int, std::shared_future<V>> map;
+    std::deque<int> order;
+  };
+
+  using Greys = std::unordered_map<int, std::vector<double>>;  // grey images of one request
+  const std::vector<double>& grey(int t, FrameSource& src, Greys& local);
+  std::vector<double> byteScale(const std::vector<double>& g) const;
+  Segments segmentsOf(int t, FrameSource& src, Greys& local, const Pin* pin);
+  Affine motionOf(int t, FrameSource& src, Greys& local, const Pin* pin);
+  bool cutBefore(int t, FrameSource& src, Greys& local, const Pin* pin);
+
+  template <typename V>
+  V cached(Cache<V>& c, const std::unordered_map<int, std::shared_future<V>>* pinned, int key,
+           const std::function<V()>& compute);
+
+  Params p_;
+  Format f_;
+  int frames_;
+  size_t capacity_;
+  std::mutex mutex_;
+  Cache<Segments> segs_;
+  Cache<Affine> motion_;  // t -> t+1
+  Cache<bool> cut_;       // cut between t-1 and t
+};
+
+}  // namespace sd
