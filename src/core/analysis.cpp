@@ -2,8 +2,10 @@
 #include "core/analysis.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 
+#include "core/prof.hpp"
 #include "core/scenecut.hpp"
 #include "core/spatial.hpp"
 #include "core/temporal.hpp"
@@ -58,11 +60,16 @@ std::vector<int> Analysis::prepare(int n, Pin& pin) {
 }
 
 template <typename V>
-V Analysis::cached(Cache<V>& c, const std::unordered_map<int, std::shared_future<V>>* pinned, int key,
-                   const std::function<V()>& compute) {
+std::optional<V> Analysis::cached(Cache<V>& c, const std::unordered_map<int, std::shared_future<V>>* pinned, int key,
+                                  bool wait, const std::function<V()>& compute) {
+  auto take = [wait](const std::shared_future<V>& f) -> std::optional<V> {
+    if (!wait && f.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return std::nullopt;
+    SD_PROF(kProfWait);
+    return f.get();
+  };
   if (pinned) {
     const auto it = pinned->find(key);
-    if (it != pinned->end()) return it->second.get();
+    if (it != pinned->end()) return take(it->second);
   }
   std::promise<V> promise;
   std::unique_lock<std::mutex> lock(mutex_);
@@ -70,7 +77,7 @@ V Analysis::cached(Cache<V>& c, const std::unordered_map<int, std::shared_future
   if (it != c.map.end()) {
     const std::shared_future<V> f = it->second;
     lock.unlock();  // wait for the computing thread without holding the lock
-    return f.get();
+    return take(f);
   }
   c.map.emplace(key, promise.get_future().share());
   c.order.push_back(key);
@@ -80,6 +87,7 @@ V Analysis::cached(Cache<V>& c, const std::unordered_map<int, std::shared_future
   }
   lock.unlock();
   try {
+    SD_PROF(kProfCompute);
     V v = compute();
     promise.set_value(v);
     return v;
@@ -103,18 +111,18 @@ std::vector<double> Analysis::byteScale(const std::vector<double>& g) const {
   return out;
 }
 
-Segments Analysis::segmentsOf(int t, FrameSource& src, Greys& local, const Pin* pin) {
-  return cached<Segments>(segs_, pin ? &pin->segs : nullptr, t, [&] { return spatialSegments(grey(t, src, local), f_, p_); });
+std::optional<Segments> Analysis::segmentsOf(int t, FrameSource& src, Greys& local, const Pin* pin, bool wait) {
+  return cached<Segments>(segs_, pin ? &pin->segs : nullptr, t, wait, [&] { return spatialSegments(grey(t, src, local), f_, p_); });
 }
 
-Affine Analysis::motionOf(int t, FrameSource& src, Greys& local, const Pin* pin) {
-  return cached<Affine>(motion_, pin ? &pin->motion : nullptr, t, [&] {
+std::optional<Affine> Analysis::motionOf(int t, FrameSource& src, Greys& local, const Pin* pin, bool wait) {
+  return cached<Affine>(motion_, pin ? &pin->motion : nullptr, t, wait, [&] {
     return estimateMotion(byteScale(grey(t, src, local)), byteScale(grey(t + 1, src, local)), f_.width, f_.height);
   });
 }
 
-bool Analysis::cutBefore(int t, FrameSource& src, Greys& local, const Pin* pin) {
-  return cached<bool>(cut_, pin ? &pin->cut : nullptr, t, [&] {
+std::optional<bool> Analysis::cutBefore(int t, FrameSource& src, Greys& local, const Pin* pin, bool wait) {
+  return cached<bool>(cut_, pin ? &pin->cut : nullptr, t, wait, [&] {
     const int prop = src.sceneChange(t);
     if (prop >= 0) return prop == 1;
     return edgeChangeRatio(byteScale(grey(t - 1, src, local)), byteScale(grey(t, src, local)), f_.width,
@@ -127,7 +135,7 @@ Segments Analysis::process(int n, FrameSource& src, const Pin* pin) {
   if (p_.tradius == 0) return spatialSegments(grey(n, src, local), f_, p_);
 
   // Results are computed from n outward, so that parallel requests for neighbouring frames start on different
-  // frames instead of all waiting for the thread that claimed the lowest one.
+  // frames; a result another thread is computing is skipped first and waited for only after all free work is done.
   auto outward = [n](int lo, int hi) {
     std::vector<int> order;
     for (int d = 0; n - d >= lo || n + d <= hi; d++) {
@@ -141,7 +149,18 @@ Segments Analysis::process(int n, FrameSource& src, const Pin* pin) {
   const int R = p_.tradius;
   const auto [a, b] = requestRange(n);
   std::vector<uint8_t> cut(size_t(b - a + 1), 0);  // cut[t - a]: cut between t-1 and t
-  for (int t : outward(a + 1, b)) cut[size_t(t - a)] = cutBefore(t, src, local, pin);
+  {
+    std::vector<int> later;
+    for (int t : outward(a + 1, b)) {
+      const std::optional<bool> c = cutBefore(t, src, local, pin, false);
+      if (c) {
+        cut[size_t(t - a)] = *c;
+      } else {
+        later.push_back(t);
+      }
+    }
+    for (int t : later) cut[size_t(t - a)] = *cutBefore(t, src, local, pin, true);
+  }
   int s0 = a, s1 = b;
   bool startCut = false, endCut = false;
   for (int t = n; t > a; t--)
@@ -165,11 +184,27 @@ Segments Analysis::process(int n, FrameSource& src, const Pin* pin) {
   win.wholeShot = startCut && endCut && win.lo == s0 && win.hi == s1;
 
   std::vector<Segments> segs(size_t(win.hi - win.lo + 1));
-  for (int t : outward(win.lo, win.hi)) segs[size_t(t - win.lo)] = segmentsOf(t, src, local, pin);
+  std::vector<Affine> motions(size_t(win.hi - win.lo));
+  {
+    std::vector<int> segsLater, motionsLater;
+    for (int t : outward(win.lo, win.hi)) {
+      if (auto s = segmentsOf(t, src, local, pin, false)) {
+        segs[size_t(t - win.lo)] = std::move(*s);
+      } else {
+        segsLater.push_back(t);
+      }
+      if (t == win.hi) continue;
+      if (auto m = motionOf(t, src, local, pin, false)) {
+        motions[size_t(t - win.lo)] = *m;
+      } else {
+        motionsLater.push_back(t);
+      }
+    }
+    for (int t : segsLater) segs[size_t(t - win.lo)] = *segmentsOf(t, src, local, pin, true);
+    for (int t : motionsLater) motions[size_t(t - win.lo)] = *motionOf(t, src, local, pin, true);
+  }
   std::vector<const Segments*> ptrs;
   for (const Segments& s : segs) ptrs.push_back(&s);
-  std::vector<Affine> motions(size_t(win.hi - win.lo));
-  for (int t : outward(win.lo, win.hi - 1)) motions[size_t(t - win.lo)] = motionOf(t, src, local, pin);
 
   Segments out = segs[size_t(n - win.lo)];
   const std::vector<bool> rej = temporalReject(ptrs, motions, f_.width, win, p_);

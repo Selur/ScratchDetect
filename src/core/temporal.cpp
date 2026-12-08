@@ -6,6 +6,7 @@
 #include <map>
 
 #include "core/acontrario.hpp"
+#include "core/prof.hpp"
 
 namespace sd {
 
@@ -31,6 +32,7 @@ struct Point {
 
 std::vector<bool> temporalReject(const std::vector<const Segments*>& segs, const std::vector<Affine>& motions, int w,
                                  const Window& win, const Params& p) {
+  SD_PROF(kProfTemporal);
   const Segments& own = *segs[size_t(win.ref - win.lo)];
   std::vector<bool> rejected(own.size(), false);
   std::vector<Point> pts;

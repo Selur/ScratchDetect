@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Whole analysis (spatial + temporal) over 8-bit grey frames held in memory, with N threads taking frames in order
+// (like a host prefetching N frames): bench_mt <grey8.raw> <w> <h> <threads> [tradius]
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <thread>
+#include <vector>
+
+#include "core/analysis.hpp"
+#include "core/prof.hpp"
+
+using namespace sd;
+
+namespace {
+
+class MemSource : public FrameSource {
+ public:
+  MemSource(const std::vector<std::vector<uint8_t>>& f, int w) : f_(f), w_(w) {}
+  ConstPlanes planes(int t) override {
+    ConstPlanes p;
+    p.ptr[0] = f_[size_t(t)].data();
+    p.stride[0] = w_;
+    return p;
+  }
+  int sceneChange(int) override { return -1; }
+
+ private:
+  const std::vector<std::vector<uint8_t>>& f_;
+  int w_;
+};
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc < 5) return 2;
+  const int w = std::atoi(argv[2]), h = std::atoi(argv[3]), threads = std::atoi(argv[4]);
+  Params p;
+  p.tradius = argc > 5 ? std::atoi(argv[5]) : 25;
+  std::FILE* fp = std::fopen(argv[1], "rb");
+  if (!fp) return 2;
+  std::vector<std::vector<uint8_t>> frames;
+  std::vector<uint8_t> buf(size_t(w) * h);
+  while (std::fread(buf.data(), 1, buf.size(), fp) == buf.size()) frames.push_back(buf);
+  std::fclose(fp);
+  Format f;
+  f.width = w;
+  f.height = h;
+  Analysis a(p, f, int(frames.size()));
+  std::atomic<int> next{0};
+  std::atomic<long long> segs{0};
+  const auto t0 = std::chrono::steady_clock::now();
+  std::vector<std::thread> pool;
+  for (int i = 0; i < threads; i++)
+    pool.emplace_back([&] {
+      MemSource src(frames, w);
+      for (int n; (n = next++) < int(frames.size());) segs += static_cast<long long>(a.process(n, src).size());
+    });
+  for (auto& t : pool) t.join();
+  const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  std::printf("threads %2d tradius %d: %.1f ms/frame (%zu frames, %lld segments)\n", threads, p.tradius,
+              ms / double(frames.size()), frames.size(), segs.load());
+#ifdef SD_PROFILE
+  std::printf("  wall x threads %.0f ms, computing %.0f ms, waiting %.0f ms, decisions %.0f ms\n", ms * threads,
+              double(profSlot(kProfCompute)) / 1e6, double(profSlot(kProfWait)) / 1e6,
+              double(profSlot(kProfTemporal)) / 1e6);
+#endif
+  return 0;
+}

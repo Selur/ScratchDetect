@@ -8,6 +8,7 @@
 #include <functional>
 #include <future>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -61,13 +62,14 @@ class Analysis {
   using Greys = std::unordered_map<int, std::vector<double>>;  // grey images of one request
   const std::vector<double>& grey(int t, FrameSource& src, Greys& local);
   std::vector<double> byteScale(const std::vector<double>& g) const;
-  Segments segmentsOf(int t, FrameSource& src, Greys& local, const Pin* pin);
-  Affine motionOf(int t, FrameSource& src, Greys& local, const Pin* pin);
-  bool cutBefore(int t, FrameSource& src, Greys& local, const Pin* pin);
+  // Without wait, a result another thread is still computing gives nullopt instead of blocking.
+  std::optional<Segments> segmentsOf(int t, FrameSource& src, Greys& local, const Pin* pin, bool wait);
+  std::optional<Affine> motionOf(int t, FrameSource& src, Greys& local, const Pin* pin, bool wait);
+  std::optional<bool> cutBefore(int t, FrameSource& src, Greys& local, const Pin* pin, bool wait);
 
   template <typename V>
-  V cached(Cache<V>& c, const std::unordered_map<int, std::shared_future<V>>* pinned, int key,
-           const std::function<V()>& compute);
+  std::optional<V> cached(Cache<V>& c, const std::unordered_map<int, std::shared_future<V>>* pinned, int key,
+                          bool wait, const std::function<V()>& compute);
 
   Params p_;
   Format f_;

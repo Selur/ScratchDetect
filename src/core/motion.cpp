@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include "core/prof.hpp"
 
 namespace sd {
 
@@ -15,41 +16,48 @@ struct Image {
   double at(int x, int y) const { return v[size_t(y) * size_t(w) + size_t(x)]; }
 };
 
-// Binomial 5-tap blur [1 4 6 4 1] / 16, edges replicated, horizontal pass first.
-Image blur(const Image& in) {
+// Binomial 5-tap blur [1 4 6 4 1] / 16, edges replicated, horizontal pass first; with step 2 only the pixels of
+// even rows and columns are computed (the blur of the next pyramid level; same values as blurring everything).
+Image blur(const Image& in, int step = 1) {
   static const double k[5] = {1 / 16.0, 4 / 16.0, 6 / 16.0, 4 / 16.0, 1 / 16.0};
   const int w = in.w, h = in.h;
+  const int ow = (w + step - 1) / step, oh = (h + step - 1) / step;
   auto cx = [w](int x) { return std::min(std::max(x, 0), w - 1); };
   auto cy = [h](int y) { return std::min(std::max(y, 0), h - 1); };
-  std::vector<double> t(size_t(w) * size_t(h + 4));
+  // horizontal pass: all rows (the vertical pass needs them), output columns only
+  std::vector<double> t(size_t(ow) * size_t(h + 4));
   for (int y = -2; y < h + 2; y++) {
-    double* r = &t[size_t(y + 2) * size_t(w)];
-    for (int x = 0; x < w; x++) {
+    const double* r = &in.v[size_t(cy(y)) * size_t(w)];
+    double* o = &t[size_t(y + 2) * size_t(ow)];
+    for (int j = 0; j < ow; j++) {
+      const int x = j * step;
       double s = 0.0;
-      for (int i = 0; i < 5; i++) s += k[i] * in.at(cx(x + i - 2), cy(y));
-      r[x] = s;
+      if (x >= 2 && x < w - 2) {
+        for (int i = 0; i < 5; i++) s += k[i] * r[x + i - 2];
+      } else {
+        for (int i = 0; i < 5; i++) s += k[i] * r[cx(x + i - 2)];
+      }
+      o[j] = s;
     }
   }
-  Image out{w, h, std::vector<double>(size_t(w) * size_t(h))};
-  for (int y = 0; y < h; y++)
-    for (int x = 0; x < w; x++) {
+  Image out{ow, oh, std::vector<double>(size_t(ow) * size_t(oh))};
+  for (int jy = 0; jy < oh; jy++) {
+    const int y = jy * step;
+    const double* rows[5];
+    for (int i = 0; i < 5; i++) rows[i] = &t[size_t(y + i) * size_t(ow)];
+    double* o = &out.v[size_t(jy) * size_t(ow)];
+    for (int j = 0; j < ow; j++) {
       double s = 0.0;
-      for (int i = 0; i < 5; i++) s += k[i] * t[size_t(y + i) * size_t(w) + size_t(x)];
-      out.v[size_t(y) * size_t(w) + size_t(x)] = s;
+      for (int i = 0; i < 5; i++) s += k[i] * rows[i][j];
+      o[j] = s;
     }
+  }
   return out;
 }
 
 std::vector<Image> pyramid(const Image& img, int minSize = 48) {
   std::vector<Image> levels{img};
-  while (std::min(levels.back().w, levels.back().h) >= 2 * minSize) {
-    const Image b = blur(levels.back());
-    Image d{(b.w + 1) / 2, (b.h + 1) / 2, {}};
-    d.v.resize(size_t(d.w) * size_t(d.h));
-    for (int y = 0; y < d.h; y++)
-      for (int x = 0; x < d.w; x++) d.v[size_t(y) * size_t(d.w) + size_t(x)] = b.at(2 * x, 2 * y);
-    levels.push_back(std::move(d));
-  }
+  while (std::min(levels.back().w, levels.back().h) >= 2 * minSize) levels.push_back(blur(levels.back(), 2));
   return levels;
 }
 
@@ -57,16 +65,17 @@ std::vector<Image> pyramid(const Image& img, int minSize = 48) {
 void gradient(const Image& img, Image& gx, Image& gy) {
   const int w = img.w, h = img.h;
   gx = gy = Image{w, h, std::vector<double>(size_t(w) * size_t(h))};
-  for (int y = 0; y < h; y++)
+  for (int y = 0; y < h; y++) {
+    const double* r = &img.v[size_t(y) * size_t(w)];
+    const double* up = y > 0 ? r - w : r;
+    const double* dn = y < h - 1 ? r + w : r;
+    double* ox = &gx.v[size_t(y) * size_t(w)];
+    double* oy = &gy.v[size_t(y) * size_t(w)];
     for (int x = 0; x < w; x++) {
-      const size_t o = size_t(y) * size_t(w) + size_t(x);
-      gx.v[o] = w < 2 ? 0.0 : x == 0 ? img.at(1, y) - img.at(0, y)
-                    : x == w - 1     ? img.at(w - 1, y) - img.at(w - 2, y)
-                                     : (img.at(x + 1, y) - img.at(x - 1, y)) / 2.0;
-      gy.v[o] = h < 2 ? 0.0 : y == 0 ? img.at(x, 1) - img.at(x, 0)
-                    : y == h - 1     ? img.at(x, h - 1) - img.at(x, h - 2)
-                                     : (img.at(x, y + 1) - img.at(x, y - 1)) / 2.0;
+      ox[x] = w < 2 ? 0.0 : x == 0 ? r[1] - r[0] : x == w - 1 ? r[w - 1] - r[w - 2] : (r[x + 1] - r[x - 1]) / 2.0;
+      oy[x] = h < 2 ? 0.0 : (y == 0 || y == h - 1) ? dn[x] - up[x] : (dn[x] - up[x]) / 2.0;
     }
+  }
 }
 
 double bilinear(const Image& img, double x, double y) {
@@ -132,8 +141,10 @@ Affine estimateMotion(const std::vector<double>& f1, const std::vector<double>& 
   constexpr double kMaxPoints = 65536.0;
   const int iters = 8;
   const double margin = 0.05;
+  SD_LAP_START;
   const std::vector<Image> p1 = pyramid(blur(Image{w, h, f1}));
   const std::vector<Image> p2 = pyramid(blur(Image{w, h, f2}));
+  SD_LAP(kProfPyramid);
   double theta[6] = {0, 0, 0, 0, 0, 0};  // c1 a1 a2 c2 a3 a4 at the current level's scale
   double beta = 0.0;
   std::vector<double> r, wt, rin;
@@ -143,7 +154,9 @@ Affine estimateMotion(const std::vector<double>& f1, const std::vector<double>& 
     const Image& I2 = p2[size_t(lev)];
     const int lw = I1.w, lh = I1.h;
     const int my = int(lh * margin) + 2, mx = int(lw * margin) + 2;
+    SD_LAP(kProfIrls);
     gradient(I2, gx, gy);
+    SD_LAP(kProfPyramid);
     // Regular grid of at most ~kMaxPoints points: precision far below a pixel needs no more.
     const int nx0 = std::max(lw - 2 * mx, 0), ny0 = std::max(lh - 2 * my, 0);
     const int step = std::max(1, int(std::ceil(std::sqrt(double(nx0) * double(ny0) / kMaxPoints))));
@@ -203,6 +216,7 @@ Affine estimateMotion(const std::vector<double>& f1, const std::vector<double>& 
       theta[3] *= 2;
     }
   }
+  SD_LAP(kProfIrls);
   return {1 + theta[1], theta[2], theta[0], theta[4], 1 + theta[5], theta[3], 0, 0, 1};
 }
 

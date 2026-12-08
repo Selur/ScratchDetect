@@ -1,8 +1,8 @@
 # ScratchDetect — line scratch detection in films for AviSynth+ and VapourSynth
 
-> **Status: in development.** Spatial detection and the temporal step work; speed is not optimised yet (no SIMD),
-> and the temporal step needs about one motion estimate per frame (tens of ms at SD, a few hundred at 1080p on one
-> thread).
+> **Status: in development.** Spatial detection and the temporal step work; no SIMD yet. Speed on one thread
+> (1080p): ~95 ms per frame spatial only, ~220 ms with the temporal window; it scales over threads (32 threads:
+> ~14 / ~42 ms).
 
 ScratchDetect finds vertical line scratches in old film scans: thin bright or dark lines that run roughly vertically
 and stay in place for several frames. It reports each scratch as a segment (start, end, certainty, width) in frame

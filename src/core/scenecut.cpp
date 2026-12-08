@@ -4,48 +4,74 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include "core/prof.hpp"
 
 namespace sd {
 
 namespace {
 
+// Sobel magnitude >= thr (compared squared: for integer grey levels the same as hypot >= thr).
 std::vector<uint8_t> sobelEdges(const std::vector<double>& g, int w, int h, double thr) {
   auto at = [&](int x, int y) {
     return g[size_t(std::min(std::max(y, 0), h - 1)) * size_t(w) + size_t(std::min(std::max(x, 0), w - 1))];
   };
+  const double t2 = thr * thr;
   std::vector<uint8_t> e(size_t(w) * size_t(h));
-  for (int y = 0; y < h; y++)
-    for (int x = 0; x < w; x++) {
+  for (int y = 0; y < h; y++) {
+    const double* r0 = &g[size_t(std::max(y - 1, 0)) * size_t(w)];
+    const double* r1 = &g[size_t(y) * size_t(w)];
+    const double* r2 = &g[size_t(std::min(y + 1, h - 1)) * size_t(w)];
+    uint8_t* o = &e[size_t(y) * size_t(w)];
+    auto clamped = [&](int x) {
       const double gx = (at(x + 1, y - 1) + 2 * at(x + 1, y) + at(x + 1, y + 1)) -
                         (at(x - 1, y - 1) + 2 * at(x - 1, y) + at(x - 1, y + 1));
       const double gy = (at(x - 1, y + 1) + 2 * at(x, y + 1) + at(x + 1, y + 1)) -
                         (at(x - 1, y - 1) + 2 * at(x, y - 1) + at(x + 1, y - 1));
-      e[size_t(y) * size_t(w) + size_t(x)] = std::hypot(gx, gy) >= thr;
+      o[x] = gx * gx + gy * gy >= t2;
+    };
+    clamped(0);
+    for (int x = 1; x < w - 1; x++) {
+      const double gx = (r0[x + 1] + 2 * r1[x + 1] + r2[x + 1]) - (r0[x - 1] + 2 * r1[x - 1] + r2[x - 1]);
+      const double gy = (r2[x - 1] + 2 * r2[x] + r2[x + 1]) - (r0[x - 1] + 2 * r0[x] + r0[x + 1]);
+      o[x] = gx * gx + gy * gy >= t2;
     }
+    if (w > 1) clamped(w - 1);
+  }
   return e;
 }
 
-// Square (2r+1)^2 dilation, separable, no wrap-around.
+// Square (2r+1)^2 dilation, separable, no wrap-around: running counts over the window.
 std::vector<uint8_t> dilate(const std::vector<uint8_t>& m, int w, int h, int r) {
   std::vector<uint8_t> t(m.size()), out(m.size());
-  for (int y = 0; y < h; y++)
+  for (int y = 0; y < h; y++) {
+    const uint8_t* in = &m[size_t(y) * size_t(w)];
+    uint8_t* o = &t[size_t(y) * size_t(w)];
+    int c = 0;
+    for (int x = 0; x < std::min(r, w); x++) c += in[x];
     for (int x = 0; x < w; x++) {
-      uint8_t v = 0;
-      for (int d = std::max(x - r, 0); d <= std::min(x + r, w - 1) && !v; d++) v = m[size_t(y) * size_t(w) + size_t(d)];
-      t[size_t(y) * size_t(w) + size_t(x)] = v;
+      if (x + r < w) c += in[x + r];
+      if (x - r - 1 >= 0) c -= in[x - r - 1];
+      o[x] = c > 0;
     }
-  for (int y = 0; y < h; y++)
-    for (int x = 0; x < w; x++) {
-      uint8_t v = 0;
-      for (int d = std::max(y - r, 0); d <= std::min(y + r, h - 1) && !v; d++) v = t[size_t(d) * size_t(w) + size_t(x)];
-      out[size_t(y) * size_t(w) + size_t(x)] = v;
-    }
+  }
+  std::vector<int> c(size_t(w), 0);
+  for (int y = 0; y < std::min(r, h); y++)
+    for (int x = 0; x < w; x++) c[size_t(x)] += t[size_t(y) * size_t(w) + size_t(x)];
+  for (int y = 0; y < h; y++) {
+    if (y + r < h)
+      for (int x = 0; x < w; x++) c[size_t(x)] += t[size_t(y + r) * size_t(w) + size_t(x)];
+    if (y - r - 1 >= 0)
+      for (int x = 0; x < w; x++) c[size_t(x)] -= t[size_t(y - r - 1) * size_t(w) + size_t(x)];
+    uint8_t* o = &out[size_t(y) * size_t(w)];
+    for (int x = 0; x < w; x++) o[x] = c[size_t(x)] > 0;
+  }
   return out;
 }
 
 }  // namespace
 
 double edgeChangeRatio(const std::vector<double>& f0, const std::vector<double>& f1, int w, int h) {
+  SD_PROF(kProfEcr);
   const std::vector<uint8_t> e0 = sobelEdges(f0, w, h, 100.0), e1 = sobelEdges(f1, w, h, 100.0);
   size_t n0 = 0, n1 = 0;
   for (size_t i = 0; i < e0.size(); i++) {

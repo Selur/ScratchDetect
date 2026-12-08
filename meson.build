@@ -67,3 +67,25 @@ if not get_option('python_package')
   )
   test('motion', motion_test, timeout : 300)
 endif
+
+# Single-thread timing with phase breakdown (not run by meson test).
+if not get_option('python_package')
+  executable('bench', ['test/bench.cpp', 'src/core/acontrario.cpp', 'src/core/motion.cpp', 'src/core/scenecut.cpp',
+                       'src/core/spatial.cpp', 'src/core/temporal.cpp'],
+    include_directories : incs,
+    cpp_args : ['-DSD_PROFILE'],
+    install : false
+  )
+endif
+
+# Edge change ratio of consecutive frames (comparison with the reference; not run by meson test).
+if not get_option('python_package')
+  executable('ecr_dump', ['test/ecr_dump.cpp', 'src/core/scenecut.cpp'], include_directories : incs, install : false)
+endif
+
+# Whole analysis with N threads over frames in memory (not run by meson test).
+if not get_option('python_package')
+  executable('bench_mt', ['test/bench_mt.cpp', 'src/core/acontrario.cpp', 'src/core/analysis.cpp', 'src/core/motion.cpp',
+                          'src/core/scenecut.cpp', 'src/core/spatial.cpp', 'src/core/temporal.cpp'],
+    include_directories : incs, cpp_args : ['-DSD_PROFILE'], install : false)
+endif
