@@ -24,14 +24,14 @@ struct Mark {
 };
 
 // One line of the a contrario search, as offsets per row: column(y) = base + offs[y] unless ties[y] (then
-// nearbyint(base + slope * (y - yc))). Labels/probabilities are stored column by column (index x * h + y).
+// nearbyint(base + slope * (y - yc))). Labels/probabilities are row-major (index y * w + x).
 struct LineRef {
   const int* offs;
   const uint8_t* ties;
   int base, w, h;
   double slope, yc;
-  const uint8_t* bT;
-  const double* pT;
+  const uint8_t* b;
+  const double* p;
 };
 
 // Result of a line scan: starts carry the prefix before a run of detected pixels, ends the prefix after it.

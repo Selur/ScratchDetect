@@ -24,7 +24,6 @@ enum ProfPhase {
   kProfTemporal,
   kProfGather,
   kProfMaximal,
-  kProfTranspose,
   kProfWait,
   kProfCompute,
   kProfCount

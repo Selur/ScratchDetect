@@ -75,7 +75,7 @@ int main(int argc, char** argv) {
   // Thread time per frame of each phase: a phase that grows with the thread count is limited by shared resources.
   static const char* const names[kProfCount] = {"gauss",  "criteria", "kappa",  "density", "hough",   "lines",
                                                 "exclusion", "width", "pyramid", "irls", "ecr",    "temporal",
-                                                "gather", "maximal",  "transpose", "wait", "compute"};
+                                                "gather", "maximal",  "wait",   "compute"};
   std::printf("  per frame:");
   for (int i = 0; i < kProfCount; i++)
     if (i != kProfWait && i != kProfCompute && profSlot(i) > 0)

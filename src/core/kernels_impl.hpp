@@ -55,9 +55,9 @@ void scan(const LineRef& l, LineRuns& out) {
     const int x = l.ties[y] ? int(std::nearbyint(double(l.base) + l.slope * (double(y) - l.yc))) : l.base + l.offs[y];
     if (unsigned(x) >= unsigned(l.w)) continue;  // inside rows are contiguous (x is monotonic in y)
     if (out.y0 < 0) out.y0 = y;
-    const size_t o = size_t(x) * size_t(l.h) + size_t(y);
-    const int bv = l.bT[o];
-    const double pv = l.pT[o];
+    const size_t o = size_t(y) * size_t(l.w) + size_t(x);
+    const int bv = l.b[o];
+    const double pv = l.p[o];
     if (bv && !prev) out.starts[out.nstarts++] = {n, ck, cp};
     if (!bv && prev) out.ends[out.nends++] = {n - 1, ck, cp};
     ck += bv;
@@ -77,8 +77,8 @@ void scan(const LineRef& l, LineRuns& out) {
 struct ScanState {
   const int* offs;
   const uint8_t* ties;
-  const uint8_t* bT;
-  const double* pT;
+  const uint8_t* b;
+  const double* p;
   Mark* starts;
   Mark* ends;
   int base, w, h;
@@ -91,8 +91,8 @@ inline ScanState scanStart(const LineRef& l, const LineRuns& out) {
   ScanState s;
   s.offs = l.offs;
   s.ties = l.ties;
-  s.bT = l.bT;
-  s.pT = l.pT;
+  s.b = l.b;
+  s.p = l.p;
   s.starts = out.starts;
   s.ends = out.ends;
   s.base = l.base;
@@ -112,9 +112,9 @@ inline void scanRow(ScanState& s, int y) {
   const int x = s.ties[y] ? int(std::nearbyint(double(s.base) + s.slope * (double(y) - s.yc))) : s.base + s.offs[y];
   if (unsigned(x) >= unsigned(s.w)) return;
   if (s.y0 < 0) s.y0 = y;
-  const size_t o = size_t(x) * size_t(s.h) + size_t(y);
-  const int bv = s.bT[o];
-  const double pv = s.pT[o];
+  const size_t o = size_t(y) * size_t(s.w) + size_t(x);
+  const int bv = s.b[o];
+  const double pv = s.p[o];
   if (bv && !s.prev) s.starts[s.nstarts++] = {s.n, s.ck, s.cp};
   if (!bv && s.prev) s.ends[s.nends++] = {s.n - 1, s.ck, s.cp};
   s.ck += bv;

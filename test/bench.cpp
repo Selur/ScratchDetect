@@ -19,7 +19,7 @@ using namespace sd;
 namespace {
 
 const char* const kNames[kProfCount] = {"gauss+round", "criteria", "kappa+c1", "density", "hough", "lines",
-                                        "exclusion", "width", "pyramid+grad", "irls", "ecr", "temporal", "  gather", "  maximal", "  transpose", "wait", "compute"};
+                                        "exclusion", "width", "pyramid+grad", "irls", "ecr", "temporal", "  gather", "  maximal", "wait", "compute"};
 
 void report(const char* title, int n, double wall) {
   std::printf("%s: %.2f ms per item (%d items)\n", title, wall / n, n);

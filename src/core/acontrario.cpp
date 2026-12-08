@@ -3,8 +3,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <queue>
 #include <tuple>
+#include <utility>
 
 #include "core/boxes.hpp"
 #include "core/buffers.hpp"
@@ -16,8 +18,6 @@ namespace {
 
 struct TagOwned;
 struct TagAcc;
-struct TagLabelsT;
-struct TagProbT;
 struct TagDensityIntegral;
 
 constexpr double kPi = 3.14159265358979323846;
@@ -74,10 +74,10 @@ struct Lines {
     return xi - reach + off[k];
   }
 
-  // Line (ai, xi) for the scan kernel. bT, pT: labels and probabilities stored column by column.
-  LineRef ref(int ai, int xi, const std::vector<uint8_t>& bT, const std::vector<double>& pT) const {
+  // Line (ai, xi) for the scan kernel over the labels and probabilities of g.
+  LineRef ref(int ai, int xi, const Grid& g) const {
     return {&off[size_t(ai) * size_t(h)], &tie[size_t(ai) * size_t(h)], xi - reach, w, h, slopes[size_t(ai)], yc,
-            bT.data(), pT.data()};
+            g.b.data(), g.p.data()};
   }
 
   // acc[xi] = detected pixels on line (ai, xi), for all positions: row-wise shifted sums.
@@ -261,14 +261,6 @@ std::vector<LineSegment> group(const Grid& g, const GroupingParams& gp, const Ke
   std::vector<Candidate> cand, kept;
   LineScan scans[4] = {LineScan(g.h), LineScan(g.h), LineScan(g.h), LineScan(g.h)};
   SD_LAP(kProfLines);
-  std::vector<uint8_t>& bT = buffer<uint8_t, TagLabelsT>(g.b.size());
-  std::vector<double>& pT = buffer<double, TagProbT>(g.p.size());
-  for (int y = 0; y < g.h; y++)
-    for (int x = 0; x < g.w; x++) {
-      bT[size_t(x) * size_t(g.h) + size_t(y)] = g.b[size_t(y) * size_t(g.w) + size_t(x)];
-      pT[size_t(x) * size_t(g.h) + size_t(y)] = g.p[size_t(y) * size_t(g.w) + size_t(x)];
-    }
-  SD_LAP(kProfTranspose);
   // Lines to analyse, in the order of the search (angle, then position).
   std::vector<std::pair<int, int>> todo;
   for (int ai = 0; ai < na; ai++) {
@@ -289,38 +281,56 @@ std::vector<LineSegment> group(const Grid& g, const GroupingParams& gp, const Ke
     }
   }
   SD_LAP(kProfLines);
-  // Scanned four at a time (independent running sums overlap), then evaluated in the same order as one by one.
-  for (size_t q0 = 0; q0 < todo.size(); q0 += 4) {
-    const size_t nb = std::min<size_t>(4, todo.size() - q0);
+  // Scanned by position, then angle: lines near one position share most of their pixels, so their labels and
+  // probabilities stay in cache (in the order of the search every angle streams the whole image again). Each line is
+  // independent; its segments are joined below in the order of the search, which the exclusion depends on.
+  std::vector<uint32_t> order(todo.size());
+  for (size_t q = 0; q < order.size(); q++) order[q] = uint32_t(q);
+  std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) {
+    return std::make_pair(todo[a].second, todo[a].first) < std::make_pair(todo[b].second, todo[b].first);
+  });
+  struct Found {
+    uint32_t line;  // index in todo
+    int y0;         // first row of the line inside the image
+    Candidate c;
+  };
+  std::vector<Found> found;
+  // Scanned four at a time (independent running sums overlap).
+  for (size_t q0 = 0; q0 < order.size(); q0 += 4) {
+    const size_t nb = std::min<size_t>(4, order.size() - q0);
     if (nb == 4) {
       LineRef refs[4];
       LineRuns runs[4];
       for (size_t j = 0; j < 4; j++) {
-        refs[j] = lines.ref(todo[q0 + j].first, todo[q0 + j].second, bT, pT);
+        refs[j] = lines.ref(todo[order[q0 + j]].first, todo[order[q0 + j]].second, g);
         runs[j] = scans[j].runs;
       }
       k.scan4(refs, runs);
       for (size_t j = 0; j < 4; j++) scans[j].runs = runs[j];
     } else {
-      for (size_t j = 0; j < nb; j++) k.scan(lines.ref(todo[q0 + j].first, todo[q0 + j].second, bT, pT), scans[j].runs);
+      for (size_t j = 0; j < nb; j++)
+        k.scan(lines.ref(todo[order[q0 + j]].first, todo[order[q0 + j]].second, g), scans[j].runs);
     }
     SD_LAP(kProfGather);
     for (size_t j = 0; j < nb; j++) {
-      const int ai = todo[q0 + j].first, xi = todo[q0 + j].second;
       const LineRuns& ls = scans[j].runs;
       maximalOnLine(ls, logNtests, gp.logEps, gp.minlen, cand, kept);
-      for (const Candidate& c : kept) {
-        LineSegment s;
-        for (int q = c.i; q <= c.j; q++) {
-          const int y = ls.y0 + q;
-          s.ys.push_back(y);
-          s.xs.push_back(lines.column(ai, xi, y));
-        }
-        s.lnfa = c.lnfa;
-        segs.push_back(std::move(s));
-      }
+      for (const Candidate& c : kept) found.push_back({order[q0 + j], ls.y0, c});
     }
     SD_LAP(kProfMaximal);
+  }
+  // In the order of the search; a line's own segments keep their order.
+  std::stable_sort(found.begin(), found.end(), [](const Found& a, const Found& b) { return a.line < b.line; });
+  for (const Found& f : found) {
+    const int ai = todo[f.line].first, xi = todo[f.line].second;
+    LineSegment s;
+    for (int q = f.c.i; q <= f.c.j; q++) {
+      const int y = f.y0 + q;
+      s.ys.push_back(y);
+      s.xs.push_back(lines.column(ai, xi, y));
+    }
+    s.lnfa = f.c.lnfa;
+    segs.push_back(std::move(s));
   }
   SD_LAP(kProfLines);
   std::vector<LineSegment> out = exclude(segs, g, logNtests, gp);
