@@ -84,8 +84,8 @@ int runWidth(const std::vector<uint8_t>& c1, int w, int x, int y, int cap) {
 
 }  // namespace
 
-std::vector<double> greyImage(const Format& f, const ConstPlanes& src) {
-  std::vector<double> g(size_t(f.width) * size_t(f.height));
+void greyImage(const Format& f, const ConstPlanes& src, std::vector<double>& g) {
+  g.resize(size_t(f.width) * size_t(f.height));
   if (f.fp) {
     readGrey<float>(f, src, g);
   } else if (f.bits > 8) {
@@ -93,7 +93,6 @@ std::vector<double> greyImage(const Format& f, const ConstPlanes& src) {
   } else {
     readGrey<uint8_t>(f, src, g);
   }
-  return g;
 }
 
 Segments spatialSegments(const std::vector<double>& grey, const Format& f, const Params& p, const KernelTable& k) {

@@ -4,6 +4,8 @@
 // only on the source frames), so a frame is analysed once however many windows contain it.
 #pragma once
 
+#include <array>
+#include <cstdint>
 #include <deque>
 #include <functional>
 #include <future>
@@ -61,19 +63,48 @@ class Analysis {
     std::deque<int> order;
   };
 
-  using Greys = std::unordered_map<int, std::vector<double>>;  // grey images of one request
+  // Grey images of one request, in a few slots of this thread that are reused from request to request (a fresh
+  // 1080p image is 16 MB of new pages, and page faults do not scale over threads); an image whose slot was taken
+  // is converted again. A reference stays valid until the next get. Slots name their request: a request nested on
+  // the same thread (an upstream instance that AviSynth+ runs while this one fetches a frame) takes slots but never
+  // hands out another request's image.
+  class Greys {
+   public:
+    Greys();
+    const std::vector<double>& get(int t, const Format& f, FrameSource& src);
+
+   private:
+    struct Slot {
+      uint64_t owner = 0;  // request; 0: none
+      int t = -1;
+      uint64_t used = 0;
+      std::vector<double> v;
+    };
+    struct Thread {
+      std::array<Slot, 3> slots;
+      uint64_t clock = 0, requests = 0;
+    };
+    static Thread& thread();
+    Thread& th_;
+    uint64_t id_;
+  };
   const std::vector<double>& grey(int t, FrameSource& src, Greys& local);
-  std::vector<double> byteScale(const std::vector<double>& g) const;
+  // Grey image in 8-bit grey levels: g itself for 8-bit input, else a scaled copy in a buffer of this thread
+  // (valid until the next call).
+  const double* byteScale(const std::vector<double>& g) const;
+  void pyramidOf(int t, FrameSource& src, Greys& local, MotionPyramid& out);
+  void edgesOf(int t, FrameSource& src, Greys& local, EdgeMaps& out);
   // Without wait, a result another thread is still computing gives nullopt instead of blocking.
   std::optional<Segments> segmentsOf(int t, FrameSource& src, Greys& local, const Pin* pin, bool wait);
   // Motion t -> t+1. A thread that computes it goes on with the following pairs up to last (at most kChain more)
   // while no other thread has taken them: each pyramid then serves the pairs before and after its frame.
   std::optional<Affine> motionOf(int t, FrameSource& src, Greys& local, const Pin* pin, bool wait, int last);
-  void chainMotion(int u, int last, MotionPyramid prev, FrameSource& src, Greys& local, const Pin* pin);
+  // prev: pyramid of frame u, replaced by that of the last frame the chain reached.
+  void chainMotion(int u, int last, MotionPyramid& prev, FrameSource& src, Greys& local, const Pin* pin);
   static constexpr int kChain = 3;
   // Cut between t-1 and t; chained to the following pairs up to last like motionOf (edge maps once per frame).
   std::optional<bool> cutBefore(int t, FrameSource& src, Greys& local, const Pin* pin, bool wait, int last);
-  void chainCuts(int u, int last, EdgeMaps prev, FrameSource& src, Greys& local, const Pin* pin);
+  void chainCuts(int u, int last, EdgeMaps& prev, FrameSource& src, Greys& local, const Pin* pin);
 
   // Adds the entry of a result being computed; the oldest entries beyond capacity_ are dropped. Under mutex_.
   template <typename V>

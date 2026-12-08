@@ -4,19 +4,21 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include "core/buffers.hpp"
 #include "core/prof.hpp"
 
 namespace sd {
 
 namespace {
 
-// Sobel magnitude >= thr (compared squared: for integer grey levels the same as hypot >= thr).
-std::vector<uint8_t> sobelEdges(const std::vector<double>& g, int w, int h, double thr, const KernelTable& k) {
+// Sobel magnitude >= thr (compared squared: for integer grey levels the same as hypot >= thr), into e (resized,
+// every element written).
+void sobelEdges(const double* g, int w, int h, double thr, const KernelTable& k, std::vector<uint8_t>& e) {
   auto at = [&](int x, int y) {
     return g[size_t(std::min(std::max(y, 0), h - 1)) * size_t(w) + size_t(std::min(std::max(x, 0), w - 1))];
   };
   const double t2 = thr * thr;
-  std::vector<uint8_t> e(size_t(w) * size_t(h));
+  e.resize(size_t(w) * size_t(h));
   for (int y = 0; y < h; y++) {
     const double* r0 = &g[size_t(std::max(y - 1, 0)) * size_t(w)];
     const double* r1 = &g[size_t(y) * size_t(w)];
@@ -33,12 +35,14 @@ std::vector<uint8_t> sobelEdges(const std::vector<double>& g, int w, int h, doub
     if (w > 2) k.sobel(r0, r1, r2, o, 1, w - 1, t2);
     if (w > 1) clamped(w - 1);
   }
-  return e;
 }
 
-// Square (2r+1)^2 dilation, separable, no wrap-around: running counts over the window.
-std::vector<uint8_t> dilate(const std::vector<uint8_t>& m, int w, int h, int r) {
-  std::vector<uint8_t> t(m.size()), out(m.size());
+// Square (2r+1)^2 dilation, separable, no wrap-around: running counts over the window. out: resized, every element
+// written.
+struct TagDilateTmp;
+void dilate(const std::vector<uint8_t>& m, int w, int h, int r, std::vector<uint8_t>& out) {
+  std::vector<uint8_t>& t = buffer<uint8_t, TagDilateTmp>(m.size());
+  out.resize(m.size());
   for (int y = 0; y < h; y++) {
     const uint8_t* in = &m[size_t(y) * size_t(w)];
     uint8_t* o = &t[size_t(y) * size_t(w)];
@@ -61,17 +65,21 @@ std::vector<uint8_t> dilate(const std::vector<uint8_t>& m, int w, int h, int r) 
     uint8_t* o = &out[size_t(y) * size_t(w)];
     for (int x = 0; x < w; x++) o[x] = c[size_t(x)] > 0;
   }
-  return out;
 }
 
 }  // namespace
 
-EdgeMaps edgeMaps(const std::vector<double>& f, int w, int h, const KernelTable& k) {
+void edgeMaps(const double* f, int w, int h, const KernelTable& k, EdgeMaps& m) {
   SD_PROF(kProfEcr);
-  EdgeMaps m;
-  m.edges = sobelEdges(f, w, h, 100.0, k);
+  sobelEdges(f, w, h, 100.0, k, m.edges);
+  m.count = 0;
   for (uint8_t e : m.edges) m.count += e;
-  if (m.count) m.dilated = dilate(m.edges, w, h, 3);  // not needed by a frame without edges
+  if (m.count) dilate(m.edges, w, h, 3, m.dilated);  // not needed by a frame without edges
+}
+
+EdgeMaps edgeMaps(const std::vector<double>& f, int w, int h, const KernelTable& k) {
+  EdgeMaps m;
+  edgeMaps(f.data(), w, h, k, m);
   return m;
 }
 

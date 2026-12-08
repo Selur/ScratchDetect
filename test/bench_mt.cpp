@@ -9,6 +9,11 @@
 #include <thread>
 #include <vector>
 
+#ifdef _WIN32
+#include <windows.h>
+#include <psapi.h>
+#endif
+
 #include "core/analysis.hpp"
 #include "core/prof.hpp"
 
@@ -67,6 +72,22 @@ int main(int argc, char** argv) {
   std::printf("  wall x threads %.0f ms, computing %.0f ms, waiting %.0f ms, decisions %.0f ms\n", ms * threads,
               double(profSlot(kProfCompute)) / 1e6, double(profSlot(kProfWait)) / 1e6,
               double(profSlot(kProfTemporal)) / 1e6);
+  // Thread time per frame of each phase: a phase that grows with the thread count is limited by shared resources.
+  static const char* const names[kProfCount] = {"gauss",  "criteria", "kappa",  "density", "hough",   "lines",
+                                                "exclusion", "width", "pyramid", "irls", "ecr",    "temporal",
+                                                "gather", "maximal",  "transpose", "wait", "compute"};
+  std::printf("  per frame:");
+  for (int i = 0; i < kProfCount; i++)
+    if (i != kProfWait && i != kProfCompute && profSlot(i) > 0)
+      std::printf(" %s %.1f", names[i], double(profSlot(i)) / 1e6 / double(frames.size()));
+  std::printf("\n");
+#endif
+#ifdef _WIN32
+  // Large blocks allocated per frame fault on every page at first touch; Windows serialises those per process.
+  PROCESS_MEMORY_COUNTERS pmc{};
+  if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof pmc))
+    std::printf("  page faults %lu (%.0f per frame, loading included), peak working set %.0f MB\n", pmc.PageFaultCount,
+                double(pmc.PageFaultCount) / double(frames.size()), double(pmc.PeakWorkingSetSize) / 1048576.0);
 #endif
   return 0;
 }

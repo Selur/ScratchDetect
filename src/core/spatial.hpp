@@ -11,8 +11,9 @@
 
 namespace sd {
 
-// Grey image in the input's code values (luma, or rounded BT.601 luma of RGB; float: 0..1).
-std::vector<double> greyImage(const Format& f, const ConstPlanes& src);
+// Grey image in the input's code values (luma, or rounded BT.601 luma of RGB; float: 0..1), into g (resized, every
+// element written: a reused buffer needs no clearing).
+void greyImage(const Format& f, const ConstPlanes& src, std::vector<double>& g);
 
 // Grey value of RGB samples (Matlab rgb2gray weights; integer formats rounded to code values like rgb2gray).
 inline double greyOfRgb(double r, double g, double b, bool fp) {

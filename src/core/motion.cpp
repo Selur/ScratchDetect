@@ -16,16 +16,17 @@ using Image = MotionImage;
 
 // Binomial 5-tap blur [1 4 6 4 1] / 16, edges replicated, horizontal pass first; with step 2 only the pixels of
 // even rows and columns are computed (the blur of the next pyramid level; same values as blurring everything).
-Image blur(const Image& in, const KernelTable& kt, int step = 1) {
+// in: row-major w x h; out is resized and every element written, so its storage is reused.
+struct TagBlurTmp;
+void blur(const double* in, int w, int h, const KernelTable& kt, int step, Image& out) {
   static const double k[5] = {1 / 16.0, 4 / 16.0, 6 / 16.0, 4 / 16.0, 1 / 16.0};
-  const int w = in.w, h = in.h;
   const int ow = (w + step - 1) / step, oh = (h + step - 1) / step;
   auto cx = [w](int x) { return std::min(std::max(x, 0), w - 1); };
   auto cy = [h](int y) { return std::min(std::max(y, 0), h - 1); };
   // horizontal pass: all rows (the vertical pass needs them), output columns only
-  std::vector<double> t(size_t(ow) * size_t(h + 4));
+  std::vector<double>& t = buffer<double, TagBlurTmp>(size_t(ow) * size_t(h + 4));
   for (int y = -2; y < h + 2; y++) {
-    const double* r = &in.v[size_t(cy(y)) * size_t(w)];
+    const double* r = &in[size_t(cy(y)) * size_t(w)];
     double* o = &t[size_t(y + 2) * size_t(ow)];
     // inside: 2 <= j * step <= w - 3 (kernel); outside: replicated edges
     const int ja = std::min((2 + step - 1) / step, ow), jb = std::max(std::min(w >= 3 ? (w - 3) / step + 1 : 0, ow), ja);
@@ -39,27 +40,25 @@ Image blur(const Image& in, const KernelTable& kt, int step = 1) {
     kt.tap5h(r, o, ja, jb, step, k);
     for (int j = jb; j < ow; j++) edge(j);
   }
-  Image out{ow, oh, std::vector<double>(size_t(ow) * size_t(oh))};
+  out.w = ow;
+  out.h = oh;
+  out.v.resize(size_t(ow) * size_t(oh));
   for (int jy = 0; jy < oh; jy++) {
     const int y = jy * step;
     const double* rows[5];
     for (int i = 0; i < 5; i++) rows[i] = &t[size_t(y + i) * size_t(ow)];
     kt.tap5v(rows, &out.v[size_t(jy) * size_t(ow)], ow, k);
   }
-  return out;
-}
-
-std::vector<Image> pyramid(const Image& img, const KernelTable& kt, int minSize = 48) {
-  std::vector<Image> levels{img};
-  while (std::min(levels.back().w, levels.back().h) >= 2 * minSize) levels.push_back(blur(levels.back(), kt, 2));
-  return levels;
 }
 
 // numpy.gradient: central differences inside, one-sided at the borders.
-// (h >= 2 rows: interior rows divide by 2, edge rows by 1, which is exact.)
+// (h >= 2 rows: interior rows divide by 2, edge rows by 1, which is exact.) gx, gy: resized, every element written.
 void gradient(const Image& img, Image& gx, Image& gy, const KernelTable& kt) {
   const int w = img.w, h = img.h;
-  gx = gy = Image{w, h, std::vector<double>(size_t(w) * size_t(h))};
+  gx.w = gy.w = w;
+  gx.h = gy.h = h;
+  gx.v.resize(size_t(w) * size_t(h));
+  gy.v.resize(size_t(w) * size_t(h));
   for (int y = 0; y < h; y++) {
     const double* r = &img.v[size_t(y) * size_t(w)];
     const double* up = y > 0 ? r - w : r;
@@ -180,9 +179,22 @@ Affine inverse(const Affine& a) {
   return {i00, i01, -(i00 * a[2] + i01 * a[5]), i10, i11, -(i10 * a[2] + i11 * a[5]), 0, 0, 1};
 }
 
-MotionPyramid motionPyramid(const std::vector<double>& f, int w, int h, const KernelTable& kt) {
+void motionPyramid(const double* f, int w, int h, const KernelTable& kt, MotionPyramid& out) {
   SD_PROF(kProfPyramid);
-  return pyramid(blur(Image{w, h, f}, kt), kt);
+  // Level 0 is the blurred frame; each further level, while the smaller side is >= 2 * 48, the step-2 blur of the
+  // level before.
+  constexpr int kMinSize = 48;
+  size_t n = 1;
+  for (int lw = w, lh = h; std::min(lw, lh) >= 2 * kMinSize; lw = (lw + 1) / 2, lh = (lh + 1) / 2) n++;
+  out.resize(n);
+  blur(f, w, h, kt, 1, out[0]);
+  for (size_t i = 1; i < n; i++) blur(out[i - 1].v.data(), out[i - 1].w, out[i - 1].h, kt, 2, out[i]);
+}
+
+MotionPyramid motionPyramid(const std::vector<double>& f, int w, int h, const KernelTable& kt) {
+  MotionPyramid p;
+  motionPyramid(f.data(), w, h, kt, p);
+  return p;
 }
 
 Affine estimateMotion(const std::vector<double>& f1, const std::vector<double>& f2, int w, int h,
@@ -197,8 +209,10 @@ Affine estimateMotion(const MotionPyramid& p1, const MotionPyramid& p2, const Ke
   SD_LAP_START;
   double theta[6] = {0, 0, 0, 0, 0, 0};  // c1 a1 a2 c2 a3 a4 at the current level's scale
   double beta = 0.0;
-  std::vector<double> r, wt, rin;
-  Image gx, gy;
+  // Work storage of this thread, reused from pair to pair (gradients are full frame size at level 0).
+  thread_local std::vector<double> r, rin, ix, iy;
+  thread_local std::vector<uint8_t> inside;
+  thread_local Image gx, gy;
   for (int lev = int(p1.size()) - 1; lev >= 0; lev--) {
     const Image& I1 = p1[size_t(lev)];
     const Image& I2 = p2[size_t(lev)];
@@ -213,10 +227,10 @@ Affine estimateMotion(const MotionPyramid& p1, const MotionPyramid& p2, const Ke
     const int nx = (nx0 + step - 1) / step, ny = (ny0 + step - 1) / step;
     const size_t n = size_t(nx) * size_t(ny);
     if (n == 0) continue;
-    r.resize(n);
-    wt.resize(n);
-    std::vector<double> ix(n), iy(n);
-    std::vector<uint8_t> inside(n);
+    r.resize(n);  // every point is written in each iteration
+    ix.resize(n);
+    iy.resize(n);
+    inside.resize(n);
     for (int it = 0; it < iters; it++) {
       size_t q = 0;
       rin.clear();

@@ -6,12 +6,42 @@
 #include <chrono>
 #include <cstdint>
 
+#include "core/buffers.hpp"
 #include "core/prof.hpp"
 #include "core/scenecut.hpp"
 #include "core/spatial.hpp"
 #include "core/temporal.hpp"
 
 namespace sd {
+
+namespace {
+
+struct TagByteScale;
+
+// Pyramids and edge maps this thread no longer needs, kept so that the next frames reuse their storage (fresh
+// blocks of several MB fault on every page). At most two each: a thread holds two at a time.
+template <typename T>
+std::vector<T>& spares() {
+  thread_local std::vector<T> s;
+  return s;
+}
+
+template <typename T>
+T takeSpare() {
+  std::vector<T>& s = spares<T>();
+  if (s.empty()) return T{};
+  T v = std::move(s.back());
+  s.pop_back();
+  return v;
+}
+
+template <typename T>
+void giveSpare(T&& v) {
+  std::vector<T>& s = spares<T>();
+  if (s.size() < 2) s.push_back(std::move(v));
+}
+
+}  // namespace
 
 Analysis::Analysis(const Params& p, const Format& f, int numFrames) : p_(p), f_(f), frames_(numFrames) {
   Isa isa;
@@ -105,18 +135,48 @@ std::optional<V> Analysis::cached(Cache<V>& c, const std::unordered_map<int, std
   }
 }
 
-const std::vector<double>& Analysis::grey(int t, FrameSource& src, Greys& local) {
-  auto it = local.find(t);
-  if (it == local.end()) it = local.emplace(t, greyImage(f_, src.planes(t))).first;
-  return it->second;
+Analysis::Greys::Thread& Analysis::Greys::thread() {
+  thread_local Thread th;
+  return th;
 }
 
-std::vector<double> Analysis::byteScale(const std::vector<double>& g) const {
+Analysis::Greys::Greys() : th_(thread()), id_(++th_.requests) {}
+
+const std::vector<double>& Analysis::Greys::get(int t, const Format& f, FrameSource& src) {
+  for (Slot& s : th_.slots)
+    if (s.owner == id_ && s.t == t) {
+      s.used = ++th_.clock;
+      return s.v;
+    }
+  // Fetch first: a nested request may run here and use the slots.
+  const ConstPlanes planes = src.planes(t);
+  Slot* lru = &th_.slots[0];
+  for (Slot& s : th_.slots)
+    if (s.used < lru->used) lru = &s;
+  lru->owner = 0;  // until converted
+  greyImage(f, planes, lru->v);
+  lru->owner = id_;
+  lru->t = t;
+  lru->used = ++th_.clock;
+  return lru->v;
+}
+
+const std::vector<double>& Analysis::grey(int t, FrameSource& src, Greys& local) { return local.get(t, f_, src); }
+
+const double* Analysis::byteScale(const std::vector<double>& g) const {
   const double k = f_.fp ? 255.0 : 1.0 / double(1 << (f_.bits - 8));  // to 8-bit grey levels, as in spatialSegments
-  std::vector<double> out(g);
-  if (k != 1.0)
-    for (double& v : out) v *= k;
-  return out;
+  if (k == 1.0) return g.data();
+  std::vector<double>& out = buffer<double, TagByteScale>(g.size());
+  for (size_t i = 0; i < g.size(); i++) out[i] = g[i] * k;
+  return out.data();
+}
+
+void Analysis::pyramidOf(int t, FrameSource& src, Greys& local, MotionPyramid& out) {
+  motionPyramid(byteScale(grey(t, src, local)), f_.width, f_.height, *k_, out);
+}
+
+void Analysis::edgesOf(int t, FrameSource& src, Greys& local, EdgeMaps& out) {
+  edgeMaps(byteScale(grey(t, src, local)), f_.width, f_.height, *k_, out);
 }
 
 std::optional<Segments> Analysis::segmentsOf(int t, FrameSource& src, Greys& local, const Pin* pin, bool wait) {
@@ -129,16 +189,23 @@ std::optional<Affine> Analysis::motionOf(int t, FrameSource& src, Greys& local, 
   bool computed = false;
   const std::optional<Affine> m = cached<Affine>(motion_, pin ? &pin->motion : nullptr, t, wait, [&] {
     computed = true;
-    const MotionPyramid p = motionPyramid(byteScale(grey(t, src, local)), f_.width, f_.height, *k_);
-    next = motionPyramid(byteScale(grey(t + 1, src, local)), f_.width, f_.height, *k_);
-    return estimateMotion(p, next, *k_);
+    MotionPyramid p = takeSpare<MotionPyramid>();
+    next = takeSpare<MotionPyramid>();
+    pyramidOf(t, src, local, p);
+    pyramidOf(t + 1, src, local, next);
+    const Affine a = estimateMotion(p, next, *k_);
+    giveSpare(std::move(p));
+    return a;
   });
   // After the result is published: threads waiting for pair t need not wait for the following ones.
-  if (computed) chainMotion(t + 1, std::min(last, t + kChain), std::move(next), src, local, pin);
+  if (computed) {
+    chainMotion(t + 1, std::min(last, t + kChain), next, src, local, pin);
+    giveSpare(std::move(next));
+  }
   return m;
 }
 
-void Analysis::chainMotion(int u, int last, MotionPyramid prev, FrameSource& src, Greys& local, const Pin* pin) {
+void Analysis::chainMotion(int u, int last, MotionPyramid& prev, FrameSource& src, Greys& local, const Pin* pin) {
   for (; u <= last; u++) {
     // A pinned pair was cached when the frames were requested: its frames may not have been fetched.
     if (pin && pin->motion.count(u)) return;
@@ -150,9 +217,11 @@ void Analysis::chainMotion(int u, int last, MotionPyramid prev, FrameSource& src
     }
     SD_PROF(kProfCompute);
     try {
-      MotionPyramid next = motionPyramid(byteScale(grey(u + 1, src, local)), f_.width, f_.height, *k_);
+      MotionPyramid next = takeSpare<MotionPyramid>();
+      pyramidOf(u + 1, src, local, next);
       promise.set_value(estimateMotion(prev, next, *k_));
-      prev = std::move(next);
+      std::swap(prev, next);
+      giveSpare(std::move(next));
     } catch (...) {
       promise.set_exception(std::current_exception());  // reaches the requests that need this pair
       return;
@@ -168,15 +237,22 @@ std::optional<bool> Analysis::cutBefore(int t, FrameSource& src, Greys& local, c
     const int prop = src.sceneChange(t);
     if (prop >= 0) return prop == 1;
     measured = true;
-    const EdgeMaps m = edgeMaps(byteScale(grey(t - 1, src, local)), f_.width, f_.height, *k_);
-    next = edgeMaps(byteScale(grey(t, src, local)), f_.width, f_.height, *k_);
-    return edgeChangeRatio(m, next) >= p_.ecr;
+    EdgeMaps m = takeSpare<EdgeMaps>();
+    next = takeSpare<EdgeMaps>();
+    edgesOf(t - 1, src, local, m);
+    edgesOf(t, src, local, next);
+    const bool cut = edgeChangeRatio(m, next) >= p_.ecr;
+    giveSpare(std::move(m));
+    return cut;
   });
-  if (measured) chainCuts(t + 1, std::min(last, t + kChain), std::move(next), src, local, pin);
+  if (measured) {
+    chainCuts(t + 1, std::min(last, t + kChain), next, src, local, pin);
+    giveSpare(std::move(next));
+  }
   return c;
 }
 
-void Analysis::chainCuts(int u, int last, EdgeMaps prev, FrameSource& src, Greys& local, const Pin* pin) {
+void Analysis::chainCuts(int u, int last, EdgeMaps& prev, FrameSource& src, Greys& local, const Pin* pin) {
   for (; u <= last; u++) {
     if (pin && pin->cut.count(u)) return;  // see chainMotion
     std::promise<bool> promise;
@@ -192,9 +268,11 @@ void Analysis::chainCuts(int u, int last, EdgeMaps prev, FrameSource& src, Greys
         promise.set_value(prop == 1);
         return;
       }
-      EdgeMaps next = edgeMaps(byteScale(grey(u, src, local)), f_.width, f_.height, *k_);
+      EdgeMaps next = takeSpare<EdgeMaps>();
+      edgesOf(u, src, local, next);
       promise.set_value(edgeChangeRatio(prev, next) >= p_.ecr);
-      prev = std::move(next);
+      std::swap(prev, next);
+      giveSpare(std::move(next));
     } catch (...) {
       promise.set_exception(std::current_exception());
       return;
