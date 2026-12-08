@@ -6,7 +6,6 @@
 #include <chrono>
 #include <cstdint>
 
-#include "core/buffers.hpp"
 #include "core/prof.hpp"
 #include "core/scenecut.hpp"
 #include "core/spatial.hpp"
@@ -16,7 +15,6 @@ namespace sd {
 
 namespace {
 
-struct TagByteScale;
 
 // Pyramids and edge maps this thread no longer needs, kept so that the next frames reuse their storage (fresh
 // blocks of several MB fault on every page). At most two each: a thread holds two at a time.
@@ -163,20 +161,16 @@ const std::vector<double>& Analysis::Greys::get(int t, const Format& f, FrameSou
 
 const std::vector<double>& Analysis::grey(int t, FrameSource& src, Greys& local) { return local.get(t, f_, src); }
 
-const double* Analysis::byteScale(const std::vector<double>& g) const {
-  const double k = f_.fp ? 255.0 : 1.0 / double(1 << (f_.bits - 8));  // to 8-bit grey levels, as in spatialSegments
-  if (k == 1.0) return g.data();
-  std::vector<double>& out = buffer<double, TagByteScale>(g.size());
-  for (size_t i = 0; i < g.size(); i++) out[i] = g[i] * k;
-  return out.data();
+double Analysis::byteScale() const {
+  return f_.fp ? 255.0 : 1.0 / double(1 << (f_.bits - 8));  // to 8-bit grey levels, as in spatialSegments
 }
 
 void Analysis::pyramidOf(int t, FrameSource& src, Greys& local, MotionPyramid& out) {
-  motionPyramid(byteScale(grey(t, src, local)), f_.width, f_.height, *k_, out);
+  motionPyramid(grey(t, src, local).data(), f_.width, f_.height, byteScale(), *k_, out);
 }
 
 void Analysis::edgesOf(int t, FrameSource& src, Greys& local, EdgeMaps& out) {
-  edgeMaps(byteScale(grey(t, src, local)), f_.width, f_.height, *k_, out);
+  edgeMaps(grey(t, src, local).data(), f_.width, f_.height, byteScale(), *k_, out);
 }
 
 std::optional<Segments> Analysis::segmentsOf(int t, FrameSource& src, Greys& local, const Pin* pin, bool wait) {

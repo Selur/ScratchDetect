@@ -31,8 +31,9 @@ struct MotionImage {
 // it serves both pairs the frame belongs to.
 using MotionPyramid = std::vector<MotionImage>;
 MotionPyramid motionPyramid(const std::vector<double>& f, int w, int h, const KernelTable& k);
-// The same into out, whose storage is reused (f: row-major w x h, not inside out).
-void motionPyramid(const double* f, int w, int h, const KernelTable& k, MotionPyramid& out);
+// The same of f * scale into out, whose storage is reused (f: row-major w x h, not inside out; scaled row by row as
+// it is read, the same values as scaling it first).
+void motionPyramid(const double* f, int w, int h, double scale, const KernelTable& k, MotionPyramid& out);
 
 // Model u = c1 + a1 x + a2 y, v = c2 + a3 x + a4 y plus a global brightness offset; Gaussian pyramid,
 // Gauss-Newton with IRLS (Tukey biweight, MAD scale) on each level. Images in 8-bit grey levels, row-major w x h.

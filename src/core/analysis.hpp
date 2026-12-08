@@ -89,9 +89,8 @@ class Analysis {
     uint64_t id_;
   };
   const std::vector<double>& grey(int t, FrameSource& src, Greys& local);
-  // Grey image in 8-bit grey levels: g itself for 8-bit input, else a scaled copy in a buffer of this thread
-  // (valid until the next call).
-  const double* byteScale(const std::vector<double>& g) const;
+  // Factor from grey values to 8-bit grey levels (motion and edge maps scale the rows as they read them).
+  double byteScale() const;
   void pyramidOf(int t, FrameSource& src, Greys& local, MotionPyramid& out);
   void edgesOf(int t, FrameSource& src, Greys& local, EdgeMaps& out);
   // Without wait, a result another thread is still computing gives nullopt instead of blocking.

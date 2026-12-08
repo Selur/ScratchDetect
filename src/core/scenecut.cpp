@@ -11,18 +11,31 @@ namespace sd {
 
 namespace {
 
-// Sobel magnitude >= thr (compared squared: for integer grey levels the same as hypot >= thr), into e (resized,
-// every element written).
-void sobelEdges(const double* g, int w, int h, double thr, const KernelTable& k, std::vector<uint8_t>& e) {
-  auto at = [&](int x, int y) {
-    return g[size_t(std::min(std::max(y, 0), h - 1)) * size_t(w) + size_t(std::min(std::max(x, 0), w - 1))];
+// Sobel magnitude >= thr of g * scale (compared squared: for integer grey levels the same as hypot >= thr), into e
+// (resized, every element written). Rows are scaled as they are read, into a ring of the three in use.
+struct TagSobelScaled;
+void sobelEdges(const double* g, int w, int h, double scale, double thr, const KernelTable& k,
+                std::vector<uint8_t>& e) {
+  std::vector<double>& ring = buffer<double, TagSobelScaled>(scale == 1.0 ? 0 : 3 * size_t(w));
+  int held[3] = {-1, -1, -1};  // image row in each slot of the ring
+  auto row = [&](int y) -> const double* {
+    y = std::min(std::max(y, 0), h - 1);
+    const double* r = &g[size_t(y) * size_t(w)];
+    if (scale == 1.0) return r;
+    double* s = &ring[size_t(y % 3) * size_t(w)];
+    if (held[y % 3] != y) {
+      for (int x = 0; x < w; x++) s[x] = r[x] * scale;
+      held[y % 3] = y;
+    }
+    return s;
   };
+  auto at = [&](int x, int y) { return row(y)[std::min(std::max(x, 0), w - 1)]; };
   const double t2 = thr * thr;
   e.resize(size_t(w) * size_t(h));
   for (int y = 0; y < h; y++) {
-    const double* r0 = &g[size_t(std::max(y - 1, 0)) * size_t(w)];
-    const double* r1 = &g[size_t(y) * size_t(w)];
-    const double* r2 = &g[size_t(std::min(y + 1, h - 1)) * size_t(w)];
+    const double* r0 = row(y - 1);
+    const double* r1 = row(y);
+    const double* r2 = row(y + 1);
     uint8_t* o = &e[size_t(y) * size_t(w)];
     auto clamped = [&](int x) {
       const double gx = (at(x + 1, y - 1) + 2 * at(x + 1, y) + at(x + 1, y + 1)) -
@@ -69,9 +82,9 @@ void dilate(const std::vector<uint8_t>& m, int w, int h, int r, std::vector<uint
 
 }  // namespace
 
-void edgeMaps(const double* f, int w, int h, const KernelTable& k, EdgeMaps& m) {
+void edgeMaps(const double* f, int w, int h, double scale, const KernelTable& k, EdgeMaps& m) {
   SD_PROF(kProfEcr);
-  sobelEdges(f, w, h, 100.0, k, m.edges);
+  sobelEdges(f, w, h, scale, 100.0, k, m.edges);
   m.count = 0;
   for (uint8_t e : m.edges) m.count += e;
   if (m.count) dilate(m.edges, w, h, 3, m.dilated);  // not needed by a frame without edges
@@ -79,7 +92,7 @@ void edgeMaps(const double* f, int w, int h, const KernelTable& k, EdgeMaps& m) 
 
 EdgeMaps edgeMaps(const std::vector<double>& f, int w, int h, const KernelTable& k) {
   EdgeMaps m;
-  edgeMaps(f.data(), w, h, k, m);
+  edgeMaps(f.data(), w, h, 1.0, k, m);
   return m;
 }
 

@@ -104,13 +104,6 @@ void run(const KernelTable& c, const KernelTable& k, const char* isa) {
       k.tap5v(rows, o2.data(), n, k5);
       same(o1, o2, isa, "tap5v", round);
     }
-    for (double ydiv : {1.0, 2.0}) {  // gradRow
-      std::vector<double> x1(static_cast<size_t>(n) + 2), y1(static_cast<size_t>(n) + 2), x2 = x1, y2 = y1;
-      c.gradRow(a.data(), b.data(), cc.data(), x1.data(), y1.data(), n + 2, ydiv);
-      k.gradRow(a.data(), b.data(), cc.data(), x2.data(), y2.data(), n + 2, ydiv);
-      same(x1, x2, isa, "gradRow gx", round);
-      same(y1, y2, isa, "gradRow gy", round);
-    }
     {  // kappaRow: summed-area rows of arbitrary doubles (thresholds near the deviations give ties)
       const int a = -r.below(20), b = 1 + r.below(20), xa = -a, xb = xa + n;
       const std::vector<double> r0 = values(r, size_t(xb + b) + 1, 2), r1 = values(r, size_t(xb + b) + 1, kind);

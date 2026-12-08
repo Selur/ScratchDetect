@@ -178,11 +178,6 @@ void tap5v(const double* const* rows, double* o, int n, const double* k) {
   for (int j = 0; j < n; j++) o[j] = ((((0.0 + k[0] * a[j]) + k[1] * b[j]) + k[2] * c[j]) + k[3] * d[j]) + k[4] * e[j];
 }
 
-void gradRow(const double* up, const double* r, const double* dn, double* gx, double* gy, int w, double ydiv) {
-  for (int x = 1; x < w - 1; x++) gx[x] = (r[x + 1] - r[x - 1]) / 2.0;
-  for (int x = 0; x < w; x++) gy[x] = (dn[x] - up[x]) / ydiv;
-}
-
 void kappaRow(const double* r0, const double* r1, const double* dev, uint8_t* c, int xa, int xb, int a, int b,
               double area, double kappa, double smed) {
   for (int x = xa; x < xb; x++) {
@@ -208,7 +203,7 @@ void densityRow(const int32_t* ua, const int32_t* ub, const int32_t* da, const i
 
 const KernelTable& table() {
   static const KernelTable t = {tap3,  roundRow, criteria, addRow,  scan,     scan4,
-                                sobel, tap5h,    tap5v,    gradRow, kappaRow, densityRow};
+                                sobel, tap5h,    tap5v,    kappaRow, densityRow};
   return t;
 }
 

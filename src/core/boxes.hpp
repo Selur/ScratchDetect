@@ -7,32 +7,49 @@
 
 namespace sd {
 
-// Summed-area table (h+1) x (w+1) into ii: column sums first (top to bottom), then row sums (left to right).
-// S = double, or an integer type for integer input whose total fits it (then every sum is exact).
+// Summed-area table (h+1) x (w+1) of v (row-major w x h): column sums first (top to bottom), then row sums (left to
+// right). S = double, or an integer type for integer input whose total fits it (then every sum is exact).
+//
+// The rows are computed on demand in increasing order and kept in a ring of the last n rows instead of the whole
+// table. row(r) is valid for r > (highest row requested so far) - n and stays valid until a row n or more beyond
+// it is requested. ring and col are work storage (resized here).
 template <typename T, typename S>
-void integral(const std::vector<T>& v, int w, int h, std::vector<S>& ii) {
-  std::vector<S> col(size_t(w), S(0));
-  ii.resize(size_t(w + 1) * size_t(h + 1));
-  std::fill(ii.begin(), ii.begin() + (w + 1), S(0));  // row 0
-  for (int y = 0; y < h; y++) {
-    const T* r = &v[size_t(y) * size_t(w)];
-    S* o = &ii[size_t(y + 1) * size_t(w + 1)];
-    o[0] = S(0);  // column 0
-    S s = S(0);
-    for (int x = 0; x < w; x++) {
-      col[size_t(x)] += S(r[x]);
-      s += col[size_t(x)];
-      o[x + 1] = s;
-    }
+class IntegralRows {
+ public:
+  IntegralRows(const T* v, int w, int n, std::vector<S>& ring, std::vector<S>& col)
+      : v_(v), w_(w), n_(n), W_(size_t(w) + 1), ring_(ring), col_(col) {
+    ring_.resize(size_t(n) * W_);
+    col_.assign(size_t(w), S(0));
   }
-}
+  const S* row(int r) {
+    while (next_ <= r) produce();
+    return &ring_[size_t(r % n_) * W_];
+  }
 
-template <typename T>
-std::vector<double> integral(const std::vector<T>& v, int w, int h) {
-  std::vector<double> ii;
-  integral(v, w, h, ii);
-  return ii;
-}
+ private:
+  void produce() {
+    S* o = &ring_[size_t(next_ % n_) * W_];
+    if (next_ == 0) {
+      std::fill(o, o + W_, S(0));  // row 0
+    } else {
+      const T* r = &v_[size_t(next_ - 1) * size_t(w_)];
+      o[0] = S(0);  // column 0
+      S s = S(0);
+      for (int x = 0; x < w_; x++) {
+        col_[size_t(x)] += S(r[x]);
+        s += col_[size_t(x)];
+        o[x + 1] = s;
+      }
+    }
+    next_++;
+  }
+  const T* v_;
+  int w_, n_;
+  size_t W_;
+  std::vector<S>& ring_;
+  std::vector<S>& col_;
+  int next_ = 0;
+};
 
 // Clipped box bounds [i + lo, i + hi) for every index i of a dimension of size n.
 struct BoxBounds {
@@ -44,26 +61,5 @@ struct BoxBounds {
     }
   }
 };
-
-// Mean over the box of (y, x) with precomputed bounds; same arithmetic as boxMean below.
-inline double boxMean(const std::vector<double>& ii, int w, const BoxBounds& by, const BoxBounds& bx, int y, int x) {
-  const int y0 = by.a[size_t(y)], y1 = by.b[size_t(y)], x0 = bx.a[size_t(x)], x1 = bx.b[size_t(x)];
-  const size_t W = size_t(w) + 1;
-  const double s = ii[size_t(y1) * W + size_t(x1)] - ii[size_t(y0) * W + size_t(x1)] -
-                   ii[size_t(y1) * W + size_t(x0)] + ii[size_t(y0) * W + size_t(x0)];
-  return s / double(std::max((y1 - y0) * (x1 - x0), 1));
-}
-
-// Mean over [y0, y1) x [x0, x1), clipped to the image; empty boxes count as area 1.
-inline double boxMean(const std::vector<double>& ii, int w, int h, int y0, int y1, int x0, int x1) {
-  y0 = std::min(std::max(y0, 0), h);
-  y1 = std::min(std::max(y1, 0), h);
-  x0 = std::min(std::max(x0, 0), w);
-  x1 = std::min(std::max(x1, 0), w);
-  const size_t W = size_t(w) + 1;
-  const double s = ii[size_t(y1) * W + size_t(x1)] - ii[size_t(y0) * W + size_t(x1)] -
-                   ii[size_t(y1) * W + size_t(x0)] + ii[size_t(y0) * W + size_t(x0)];
-  return s / double(std::max((y1 - y0) * (x1 - x0), 1));
-}
 
 }  // namespace sd

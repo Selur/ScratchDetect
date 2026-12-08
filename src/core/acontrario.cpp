@@ -19,6 +19,7 @@ namespace {
 struct TagOwned;
 struct TagAcc;
 struct TagDensityIntegral;
+struct TagDensityCols;
 
 constexpr double kPi = 3.14159265358979323846;
 
@@ -207,15 +208,16 @@ std::vector<LineSegment> exclude(std::vector<LineSegment>& segs, const Grid& g, 
 void localProbability(Grid& g, int side, const KernelTable& k) {
   const int w = g.w, h = g.h;
   // Label counts: integer sums are exact, so they equal the double sums of any order.
-  std::vector<int32_t>& ii = buffer<int32_t, TagDensityIntegral>(0);
-  integral(g.b, w, h, ii);
-  const size_t W = size_t(w) + 1;
+  // Rows y - side + 1 .. y + side of the summed-area table are in use for row y.
+  IntegralRows<uint8_t, int32_t> ii(g.b.data(), w, 2 * side + 1, buffer<int32_t, TagDensityIntegral>(0),
+                                    buffer<int32_t, TagDensityCols>(0));
   const double floor = 1.0 / double(side * side), ceil = 1.0 - 1e-9;
   const BoxBounds up(h, -side + 1, 1), down(h, 0, side), left(w, -side + 1, 1), right(w, 0, side);
   auto mean = [&](const BoxBounds& by, const BoxBounds& bx, int y, int x) {
     const int y0 = by.a[size_t(y)], y1 = by.b[size_t(y)], x0 = bx.a[size_t(x)], x1 = bx.b[size_t(x)];
-    const int32_t s = (ii[size_t(y1) * W + size_t(x1)] - ii[size_t(y0) * W + size_t(x1)]) -
-                      (ii[size_t(y1) * W + size_t(x0)] - ii[size_t(y0) * W + size_t(x0)]);
+    const int32_t* r1 = ii.row(y1);
+    const int32_t* r0 = ii.row(y0);
+    const int32_t s = (r1[x1] - r0[x1]) - (r1[x0] - r0[x0]);
     return double(s) / double(std::max((y1 - y0) * (x1 - x0), 1));
   };
   // Columns whose four boxes are not clipped left or right: one kernel call per row.
@@ -228,9 +230,10 @@ void localProbability(Grid& g, int side, const KernelTable& k) {
                                 std::max(mean(down, left, y, x), mean(down, right, y, x)));
       p[x] = std::min(std::max(d, floor), ceil);
     };
-    for (int x = 0; x < xa; x++) edge(x);
     const int ua = up.a[size_t(y)], ub = up.b[size_t(y)], da = down.a[size_t(y)], db = down.b[size_t(y)];
-    k.densityRow(&ii[size_t(ua) * W], &ii[size_t(ub) * W], &ii[size_t(da) * W], &ii[size_t(db) * W], p, xa, xb,
+    ii.row(db);  // the highest row of this y first: the lower ones are then still in the ring
+    for (int x = 0; x < xa; x++) edge(x);
+    k.densityRow(ii.row(ua), ii.row(ub), ii.row(da), ii.row(db), p, xa, xb,
                  side, double(std::max((ub - ua) * side, 1)), double(std::max((db - da) * side, 1)), floor, ceil);
     for (int x = xb; x < w; x++) edge(x);
   }

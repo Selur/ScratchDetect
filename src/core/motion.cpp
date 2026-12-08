@@ -16,18 +16,28 @@ using Image = MotionImage;
 
 // Binomial 5-tap blur [1 4 6 4 1] / 16, edges replicated, horizontal pass first; with step 2 only the pixels of
 // even rows and columns are computed (the blur of the next pyramid level; same values as blurring everything).
-// in: row-major w x h; out is resized and every element written, so its storage is reused.
+// in: row-major w x h, its values multiplied by scale as they are read (1: as they are); out is resized and every
+// element written, so its storage is reused.
 struct TagBlurTmp;
-void blur(const double* in, int w, int h, const KernelTable& kt, int step, Image& out) {
+struct TagBlurScaled;
+void blur(const double* in, int w, int h, double scale, const KernelTable& kt, int step, Image& out) {
   static const double k[5] = {1 / 16.0, 4 / 16.0, 6 / 16.0, 4 / 16.0, 1 / 16.0};
   const int ow = (w + step - 1) / step, oh = (h + step - 1) / step;
   auto cx = [w](int x) { return std::min(std::max(x, 0), w - 1); };
   auto cy = [h](int y) { return std::min(std::max(y, 0), h - 1); };
-  // horizontal pass: all rows (the vertical pass needs them), output columns only
-  std::vector<double>& t = buffer<double, TagBlurTmp>(size_t(ow) * size_t(h + 4));
-  for (int y = -2; y < h + 2; y++) {
+  // horizontal pass of all rows -2 .. h + 1 (the vertical pass needs them), output columns only; an output row uses
+  // five consecutive ones, so the last five are kept in a ring
+  std::vector<double>& t = buffer<double, TagBlurTmp>(size_t(ow) * 5);
+  std::vector<double>& scaled = buffer<double, TagBlurScaled>(scale == 1.0 ? 0 : size_t(w));
+  auto slot = [&](int y) { return &t[size_t((y + 2) % 5) * size_t(ow)]; };
+  int next = -2;
+  auto horizontal = [&](int y) {
     const double* r = &in[size_t(cy(y)) * size_t(w)];
-    double* o = &t[size_t(y + 2) * size_t(ow)];
+    if (scale != 1.0) {
+      for (int x = 0; x < w; x++) scaled[size_t(x)] = r[x] * scale;
+      r = scaled.data();
+    }
+    double* o = slot(y);
     // inside: 2 <= j * step <= w - 3 (kernel); outside: replicated edges
     const int ja = std::min((2 + step - 1) / step, ow), jb = std::max(std::min(w >= 3 ? (w - 3) / step + 1 : 0, ow), ja);
     auto edge = [&](int j) {
@@ -39,52 +49,48 @@ void blur(const double* in, int w, int h, const KernelTable& kt, int step, Image
     for (int j = 0; j < ja; j++) edge(j);
     kt.tap5h(r, o, ja, jb, step, k);
     for (int j = jb; j < ow; j++) edge(j);
-  }
+  };
   out.w = ow;
   out.h = oh;
   out.v.resize(size_t(ow) * size_t(oh));
   for (int jy = 0; jy < oh; jy++) {
-    const int y = jy * step;
+    const int y = jy * step;  // rows y - 2 .. y + 2
+    while (next <= y + 2) horizontal(next++);
     const double* rows[5];
-    for (int i = 0; i < 5; i++) rows[i] = &t[size_t(y + i) * size_t(ow)];
+    for (int i = 0; i < 5; i++) rows[i] = slot(y + i - 2);
     kt.tap5v(rows, &out.v[size_t(jy) * size_t(ow)], ow, k);
   }
 }
 
-// numpy.gradient: central differences inside, one-sided at the borders.
-// (h >= 2 rows: interior rows divide by 2, edge rows by 1, which is exact.) gx, gy: resized, every element written.
-void gradient(const Image& img, Image& gx, Image& gy, const KernelTable& kt) {
-  const int w = img.w, h = img.h;
-  gx.w = gy.w = w;
-  gx.h = gy.h = h;
-  gx.v.resize(size_t(w) * size_t(h));
-  gy.v.resize(size_t(w) * size_t(h));
-  for (int y = 0; y < h; y++) {
-    const double* r = &img.v[size_t(y) * size_t(w)];
-    const double* up = y > 0 ? r - w : r;
-    const double* dn = y < h - 1 ? r + w : r;
-    double* ox = &gx.v[size_t(y) * size_t(w)];
-    double* oy = &gy.v[size_t(y) * size_t(w)];
-    if (w < 2 || h < 2) {
-      for (int x = 0; x < w; x++) {
-        ox[x] = w < 2 ? 0.0 : x == 0 ? r[1] - r[0] : x == w - 1 ? r[w - 1] - r[w - 2] : (r[x + 1] - r[x - 1]) / 2.0;
-        oy[x] = h < 2 ? 0.0 : (y == 0 || y == h - 1) ? dn[x] - up[x] : (dn[x] - up[x]) / 2.0;
-      }
-      continue;
-    }
-    kt.gradRow(up, r, dn, ox, oy, w, (y == 0 || y == h - 1) ? 1.0 : 2.0);
-    ox[0] = r[1] - r[0];
-    ox[w - 1] = r[w - 1] - r[w - 2];
-  }
+// numpy.gradient at pixel (x, y): central differences inside, one-sided at the borders (h >= 2 rows: interior rows
+// divide by 2, edge rows by 1). Computed where it is sampled instead of for the whole image.
+inline double gradX(const Image& img, int x, int y) {
+  const int w = img.w;
+  if (w < 2) return 0.0;
+  const double* r = &img.v[size_t(y) * size_t(w)];
+  if (x == 0) return r[1] - r[0];
+  if (x == w - 1) return r[w - 1] - r[w - 2];
+  return (r[x + 1] - r[x - 1]) / 2.0;
 }
 
-double bilinear(const Image& img, double x, double y) {
-  x = std::min(std::max(x, 0.0), img.w - 1.001);
-  y = std::min(std::max(y, 0.0), img.h - 1.001);
+inline double gradY(const Image& img, int x, int y) {
+  const int w = img.w, h = img.h;
+  if (h < 2) return 0.0;
+  const double* r = &img.v[size_t(y) * size_t(w)];
+  const double* up = y > 0 ? r - w : r;
+  const double* dn = y < h - 1 ? r + w : r;
+  return (y == 0 || y == h - 1) ? dn[x] - up[x] : (dn[x] - up[x]) / 2.0;
+}
+
+// Bilinear interpolation at (x, y) of the w x h image whose pixels at(x, y) gives.
+template <typename At>
+double interpolate(int w, int h, double x, double y, const At& at) {
+  x = std::min(std::max(x, 0.0), w - 1.001);
+  y = std::min(std::max(y, 0.0), h - 1.001);
   const int x0 = int(std::floor(x)), y0 = int(std::floor(y));
   const double fx = x - x0, fy = y - y0;
-  return (1 - fy) * ((1 - fx) * img.at(x0, y0) + fx * img.at(x0 + 1, y0)) +
-         fy * ((1 - fx) * img.at(x0, y0 + 1) + fx * img.at(x0 + 1, y0 + 1));
+  return (1 - fy) * ((1 - fx) * at(x0, y0) + fx * at(x0 + 1, y0)) +
+         fy * ((1 - fx) * at(x0, y0 + 1) + fx * at(x0 + 1, y0 + 1));
 }
 
 struct TagMedianSample;
@@ -179,7 +185,7 @@ Affine inverse(const Affine& a) {
   return {i00, i01, -(i00 * a[2] + i01 * a[5]), i10, i11, -(i10 * a[2] + i11 * a[5]), 0, 0, 1};
 }
 
-void motionPyramid(const double* f, int w, int h, const KernelTable& kt, MotionPyramid& out) {
+void motionPyramid(const double* f, int w, int h, double scale, const KernelTable& kt, MotionPyramid& out) {
   SD_PROF(kProfPyramid);
   // Level 0 is the blurred frame; each further level, while the smaller side is >= 2 * 48, the step-2 blur of the
   // level before.
@@ -187,13 +193,13 @@ void motionPyramid(const double* f, int w, int h, const KernelTable& kt, MotionP
   size_t n = 1;
   for (int lw = w, lh = h; std::min(lw, lh) >= 2 * kMinSize; lw = (lw + 1) / 2, lh = (lh + 1) / 2) n++;
   out.resize(n);
-  blur(f, w, h, kt, 1, out[0]);
-  for (size_t i = 1; i < n; i++) blur(out[i - 1].v.data(), out[i - 1].w, out[i - 1].h, kt, 2, out[i]);
+  blur(f, w, h, scale, kt, 1, out[0]);
+  for (size_t i = 1; i < n; i++) blur(out[i - 1].v.data(), out[i - 1].w, out[i - 1].h, 1.0, kt, 2, out[i]);
 }
 
 MotionPyramid motionPyramid(const std::vector<double>& f, int w, int h, const KernelTable& kt) {
   MotionPyramid p;
-  motionPyramid(f.data(), w, h, kt, p);
+  motionPyramid(f.data(), w, h, 1.0, kt, p);
   return p;
 }
 
@@ -202,25 +208,24 @@ Affine estimateMotion(const std::vector<double>& f1, const std::vector<double>& 
   return estimateMotion(motionPyramid(f1, w, h, kt), motionPyramid(f2, w, h, kt), kt);
 }
 
-Affine estimateMotion(const MotionPyramid& p1, const MotionPyramid& p2, const KernelTable& kt) {
+Affine estimateMotion(const MotionPyramid& p1, const MotionPyramid& p2, const KernelTable&) {
   constexpr double kMaxPoints = 65536.0;
   const int iters = 8;
   const double margin = 0.05;
   SD_LAP_START;
   double theta[6] = {0, 0, 0, 0, 0, 0};  // c1 a1 a2 c2 a3 a4 at the current level's scale
   double beta = 0.0;
-  // Work storage of this thread, reused from pair to pair (gradients are full frame size at level 0).
+  // Work storage of this thread, reused from pair to pair.
   thread_local std::vector<double> r, rin, ix, iy;
   thread_local std::vector<uint8_t> inside;
-  thread_local Image gx, gy;
   for (int lev = int(p1.size()) - 1; lev >= 0; lev--) {
     const Image& I1 = p1[size_t(lev)];
     const Image& I2 = p2[size_t(lev)];
     const int lw = I1.w, lh = I1.h;
     const int my = int(lh * margin) + 2, mx = int(lw * margin) + 2;
-    SD_LAP(kProfIrls);
-    gradient(I2, gx, gy, kt);
-    SD_LAP(kProfPyramid);
+    auto gx = [&](int a, int b) { return gradX(I2, a, b); };
+    auto gy = [&](int a, int b) { return gradY(I2, a, b); };
+    auto i2 = [&](int a, int b) { return I2.at(a, b); };
     // Regular grid of at most ~kMaxPoints points: precision far below a pixel needs no more.
     const int nx0 = std::max(lw - 2 * mx, 0), ny0 = std::max(lh - 2 * my, 0);
     const int step = std::max(1, int(std::ceil(std::sqrt(double(nx0) * double(ny0) / kMaxPoints))));
@@ -240,9 +245,9 @@ Affine estimateMotion(const MotionPyramid& p1, const MotionPyramid& p2, const Ke
           const double v = theta[3] + theta[4] * x + theta[5] * y;
           const double xw = x + u, yw = y + v;
           inside[q] = xw >= 0 && xw <= lw - 1 && yw >= 0 && yw <= lh - 1;
-          ix[q] = bilinear(gx, xw, yw);
-          iy[q] = bilinear(gy, xw, yw);
-          r[q] = bilinear(I2, xw, yw) - I1.at(x, y) + beta;
+          ix[q] = interpolate(I2.w, I2.h, xw, yw, gx);
+          iy[q] = interpolate(I2.w, I2.h, xw, yw, gy);
+          r[q] = interpolate(I2.w, I2.h, xw, yw, i2) - I1.at(x, y) + beta;
           if (inside[q]) rin.push_back(r[q]);
         }
       if (rin.empty()) break;

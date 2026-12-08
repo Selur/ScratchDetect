@@ -17,9 +17,9 @@ struct EdgeMaps {
   size_t count = 0;  // edge pixels
 };
 EdgeMaps edgeMaps(const std::vector<double>& f, int w, int h, const KernelTable& k);
-// The same into m, whose storage is reused (dilated is left as it was when there are no edges: count 0 is never
-// compared).
-void edgeMaps(const double* f, int w, int h, const KernelTable& k, EdgeMaps& m);
+// The same of f * scale (scaled row by row as it is read) into m, whose storage is reused (dilated is left as it
+// was when there are no edges: count 0 is never compared).
+void edgeMaps(const double* f, int w, int h, double scale, const KernelTable& k, EdgeMaps& m);
 
 // Edge change ratio between two frames: max of the fractions of entering and exiting edge pixels.
 double edgeChangeRatio(const EdgeMaps& m0, const EdgeMaps& m1);

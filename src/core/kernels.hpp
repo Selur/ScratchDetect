@@ -64,9 +64,6 @@ struct KernelTable {
   void (*tap5h)(const double* r, double* o, int ja, int jb, int step, const double* k);
   // o[j] = sum_i k[i] * rows[i][j], j in [0, n)   (5 taps, top to bottom)
   void (*tap5v)(const double* const* rows, double* o, int n, const double* k);
-  // gradient of one row: gx[x] = (r[x + 1] - r[x - 1]) / 2 for x in [1, w - 1); gy[x] = (dn[x] - up[x]) / ydiv for
-  // x in [0, w)
-  void (*gradRow)(const double* up, const double* r, const double* dn, double* gx, double* gy, int w, double ydiv);
   // kappa threshold of one row from summed-area rows r0 (top) and r1 (bottom), box columns [x + a, x + b) inside
   // the row for x in [xa, xb): s = ((r1[x+b] - r0[x+b]) - r1[x+a]) + r0[x+a], c[x] = dev[x] >= max(smed, kappa *
   // (s / area))

@@ -44,33 +44,45 @@ struct TagDev;
 struct TagC1;
 struct TagC2;
 struct TagKappaIntegral;
+struct TagKappaCols;
 
-// 3x3 Gaussian, sigma 1, edges replicated; horizontal pass first. Returns a thread-local buffer.
-std::vector<double>& gauss3(const std::vector<double>& in, int w, int h, const KernelTable& kt) {
-  double k[3] = {std::exp(-0.5), std::exp(0.0), std::exp(-0.5)};
-  const double sum = (k[0] + k[1]) + k[2];
-  for (double& v : k) v /= sum;
-  auto cx = [w](int x) { return std::min(std::max(x, 0), w - 1); };
-  auto cy = [h](int y) { return std::min(std::max(y, 0), h - 1); };
-  std::vector<double>& tmp = buffer<double, TagGaussTmp>(size_t(w) * size_t(h + 2));
-  std::vector<double>& out = buffer<double, TagGauss>(size_t(w) * size_t(h));
-  for (int y = -1; y <= h; y++) {
-    const double* r = &in[size_t(cy(y)) * size_t(w)];
-    double* t = &tmp[size_t(y + 1) * size_t(w)];
-    auto px = [&](int x) { t[x] = ((k[0] * r[cx(x - 1)]) + k[1] * r[x]) + k[2] * r[cx(x + 1)]; };
+// 3x3 Gaussian, sigma 1, edges replicated; horizontal pass first. Produced row by row: the horizontal pass of the
+// three input rows in use is kept in a ring (rows -1 .. h, edges replicated).
+class Gauss3Rows {
+ public:
+  Gauss3Rows(const double* in, int w, int h, const KernelTable& kt)
+      : in_(in), w_(w), h_(h), kt_(kt), ring_(buffer<double, TagGaussTmp>(3 * size_t(w))) {
+    k_[0] = std::exp(-0.5);
+    k_[1] = std::exp(0.0);
+    k_[2] = std::exp(-0.5);
+    const double sum = (k_[0] + k_[1]) + k_[2];
+    for (double& v : k_) v /= sum;
+  }
+  // Row y (rows in increasing order) into o.
+  void row(int y, double* o) {
+    while (next_ <= y + 1) horizontal(next_++);
+    kt_.tap3(slot(y - 1), slot(y), slot(y + 1), o, w_, k_[0], k_[1], k_[2]);
+  }
+
+ private:
+  double* slot(int j) { return &ring_[size_t((j + 1) % 3) * size_t(w_)]; }
+  void horizontal(int j) {
+    const int w = w_;
+    const double* r = &in_[size_t(std::min(std::max(j, 0), h_ - 1)) * size_t(w)];
+    double* t = slot(j);
+    auto cx = [w](int x) { return std::min(std::max(x, 0), w - 1); };
+    auto px = [&](int x) { t[x] = ((k_[0] * r[cx(x - 1)]) + k_[1] * r[x]) + k_[2] * r[cx(x + 1)]; };
     px(0);
-    if (w > 2) kt.tap3(r, r + 1, r + 2, t + 1, w - 2, k[0], k[1], k[2]);
+    if (w > 2) kt_.tap3(r, r + 1, r + 2, t + 1, w - 2, k_[0], k_[1], k_[2]);
     if (w > 1) px(w - 1);
   }
-  for (int y = 0; y < h; y++) {
-    const double* t0 = &tmp[size_t(y) * size_t(w)];
-    const double* t1 = t0 + w;
-    const double* t2 = t1 + w;
-    double* o = &out[size_t(y) * size_t(w)];
-    kt.tap3(t0, t1, t2, o, w, k[0], k[1], k[2]);
-  }
-  return out;
-}
+  const double* in_;
+  int w_, h_;
+  const KernelTable& kt_;
+  std::vector<double>& ring_;
+  double k_[3];
+  int next_ = -1;
+};
 
 // Horizontal run of c1 pixels through (x, y): its width, 0 if (x, y) is not a c1 pixel.
 int runWidth(const std::vector<uint8_t>& c1, int w, int x, int y, int cap) {
@@ -104,9 +116,9 @@ Segments spatialSegments(const std::vector<double>& grey, const Format& f, const
 
   // Gaussian, rounded to whole 8-bit grey levels at every bit depth (Matlab imfilter on 8-bit images; the
   // thresholds are in 8-bit grey levels, and faint scratches of 2-4 levels depend on this quantisation).
-  std::vector<double>& g = gauss3(grey, w, h, k);
-  k.round(g.data(), g.size(), scale);
-  SD_LAP(kProfGauss);
+  // Each row is used only by the pixel criteria of that row, so it is computed when they need it.
+  Gauss3Rows gauss(grey.data(), w, h, k);
+  std::vector<double>& g = buffer<double, TagGauss>(size_t(w));
 
   // c1: distance to the median of x-2, x-1, x+1, x+2; c2: left/right means (x-5..x-3, x+3..x+5) alike.
   // The middle two of four values are max(min(a, b), min(c, d)) and min(max(a, b), max(c, d)).
@@ -115,7 +127,10 @@ Segments spatialSegments(const std::vector<double>& grey, const Format& f, const
   const double savg = p.savg * scale;
   auto cx = [w](int x) { return std::min(std::max(x, 0), w - 1); };
   for (int y = 0; y < h; y++) {
-    const double* r = &g[size_t(y) * size_t(w)];
+    gauss.row(y, g.data());
+    k.round(g.data(), size_t(w), scale);
+    SD_LAP(kProfGauss);
+    const double* r = g.data();
     double* d = &dev[size_t(y) * size_t(w)];
     uint8_t* c = &c2[size_t(y) * size_t(w)];
     auto px = [&](int x, double a0, double a1, double a3, double a4, double l0, double l1, double l2, double r0,
@@ -136,8 +151,8 @@ Segments spatialSegments(const std::vector<double>& grey, const Format& f, const
     for (int x = 0; x < xa; x++) clamped(x);
     k.criteria(r, d, c, xa, xb, savg);
     for (int x = xb; x < w; x++) clamped(x);
+    SD_LAP(kProfCriteria);
   }
-  SD_LAP(kProfCriteria);
   const int side = std::max(int(std::nearbyint(double(w) / double(p.box))), 1);
   const double smed = p.smed * scale;
   std::vector<uint8_t>& c1 = buffer<uint8_t, TagC1>(size_t(w) * size_t(h));
@@ -146,22 +161,27 @@ Segments spatialSegments(const std::vector<double>& grey, const Format& f, const
   grid.h = h;
   grid.b.resize(size_t(w) * size_t(h));
   if (p.kappa > 0) {
-    std::vector<double>& ii = buffer<double, TagKappaIntegral>(0);
-    integral(dev, w, h, ii);
     const int hs = side / 2;
+    // Rows y - hs .. y + hs + 1 of the summed-area table are in use for row y.
+    IntegralRows<double, double> ii(dev.data(), w, 2 * hs + 2, buffer<double, TagKappaIntegral>(0),
+                                    buffer<double, TagKappaCols>(0));
     const BoxBounds bx(w, -hs, hs + 1), by(h, -hs, hs + 1);
-    const size_t W = size_t(w) + 1;
     // Columns whose box is not clipped left or right: constant box width and area within a row, one kernel call.
     const int xa = std::min(hs, w), xb = std::max(xa, w - hs);
     for (int y = 0; y < h; y++) {
       const size_t o = size_t(y) * size_t(w);
+      const int y0 = by.a[size_t(y)], y1 = by.b[size_t(y)];
+      const double* r1 = ii.row(y1);  // the higher row first: the lower one is then still in the ring
+      const double* r0 = ii.row(y0);
       auto edge = [&](int x) {
-        c1[o + size_t(x)] = dev[o + size_t(x)] >= std::max(smed, p.kappa * boxMean(ii, w, by, bx, y, x));
+        const int x0 = bx.a[size_t(x)], x1 = bx.b[size_t(x)];
+        const double s = r1[x1] - r0[x1] - r1[x0] + r0[x0];
+        const double mean = s / double(std::max((y1 - y0) * (x1 - x0), 1));
+        c1[o + size_t(x)] = dev[o + size_t(x)] >= std::max(smed, p.kappa * mean);
       };
       for (int x = 0; x < xa; x++) edge(x);
-      const int y0 = by.a[size_t(y)], y1 = by.b[size_t(y)];
-      k.kappaRow(&ii[size_t(y0) * W], &ii[size_t(y1) * W], &dev[o], &c1[o], xa, xb, -hs, hs + 1,
-                 double(std::max((y1 - y0) * (2 * hs + 1), 1)), p.kappa, smed);
+      k.kappaRow(r0, r1, &dev[o], &c1[o], xa, xb, -hs, hs + 1, double(std::max((y1 - y0) * (2 * hs + 1), 1)),
+                 p.kappa, smed);
       for (int x = xb; x < w; x++) edge(x);
     }
   } else {
