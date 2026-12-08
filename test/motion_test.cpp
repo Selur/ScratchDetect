@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Affine motion estimator checks.
-//   motion_test                         known affine warps of a synthetic texture (noise, brightness offset)
+//   motion_test                         known affine warps of a synthetic texture (noise, brightness offset);
+//                                       median against a sorted copy
 //   motion_test <grey.raw> <w> <h>       motion of every consecutive pair of 8-bit grey frames, one line each
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
@@ -80,6 +83,41 @@ int synthetic() {
   return worst <= 0.1 ? 0 : 1;
 }
 
+// median() against a sorted copy, bit for bit: sizes around the band threshold, ties, sorted input, and samples
+// that miss the middle (the whole-array fallback).
+int medians() {
+  Rng rng{777};
+  int failures = 0, cases = 0;
+  const size_t sizes[] = {1, 2, 3, 100, 8191, 8192, 8193, 20000, 65535, 65536, 65537, 100001};
+  for (size_t n : sizes)
+    for (int kind = 0; kind < 6; kind++) {
+      std::vector<double> v(n);
+      for (size_t i = 0; i < n; i++) {
+        const double g = rng.normal();
+        switch (kind) {
+          case 0: v[i] = g * 5; break;                                       // continuous
+          case 1: v[i] = double(int(rng.uniform() * 6)); break;             // few distinct values
+          case 2: v[i] = 3.25; break;                                       // all equal
+          case 3: v[i] = double(i) * 0.5 - 7; break;                        // sorted
+          case 4: v[i] = i % 8 == 0 ? 1e6 + g : g; break;                   // the regular sample sees outliers only
+          default: v[i] = i < n / 2 ? 1.0 + 1e-9 * double(i % 3) : g; break;  // half nearly tied, half noise
+        }
+      }
+      std::vector<double> sorted = v;
+      std::sort(sorted.begin(), sorted.end());
+      const size_t m = n / 2;
+      const double want = n % 2 ? sorted[m] : 0.5 * (sorted[m - 1] + sorted[m]);
+      const double got = median(v);
+      cases++;
+      if (std::memcmp(&want, &got, sizeof(double)) != 0) {
+        failures++;
+        std::printf("FAIL median n=%zu kind %d: %.17g, expected %.17g\n", n, kind, got, want);
+      }
+    }
+  std::printf("median: %d cases, %d failures\n", cases, failures);
+  return failures ? 1 : 0;
+}
+
 int pairs(const char* path, int w, int h) {
   std::FILE* f = std::fopen(path, "rb");
   if (!f) return 2;
@@ -101,5 +139,6 @@ int pairs(const char* path, int w, int h) {
 
 int main(int argc, char** argv) {
   if (argc == 4) return pairs(argv[1], std::atoi(argv[2]), std::atoi(argv[3]));
-  return synthetic();
+  const int s = synthetic();
+  return medians() | s;
 }

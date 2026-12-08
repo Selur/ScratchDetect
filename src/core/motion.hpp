@@ -14,6 +14,10 @@ using Affine = std::array<double, 9>;
 
 constexpr Affine kIdentity = {1, 0, 0, 0, 1, 0, 0, 0, 1};
 
+// Median of v (the mean of the two middle values for even sizes), exactly the value nth_element selection gives;
+// may reorder v.
+double median(std::vector<double>& v);
+
 Affine multiply(const Affine& a, const Affine& b);  // a * b
 Affine inverse(const Affine& a);                     // affine inverse (last row 0 0 1)
 

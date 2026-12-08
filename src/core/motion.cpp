@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+
+#include "core/buffers.hpp"
 #include "core/prof.hpp"
 
 namespace sd {
@@ -86,13 +88,55 @@ double bilinear(const Image& img, double x, double y) {
          fy * ((1 - fx) * img.at(x0, y0 + 1) + fx * img.at(x0 + 1, y0 + 1));
 }
 
-double median(std::vector<double>& v) {
-  const size_t n = v.size(), m = n / 2;
-  std::nth_element(v.begin(), v.begin() + std::ptrdiff_t(m), v.end());
+struct TagMedianSample;
+struct TagMedianBand;
+
+// Median of v[0, n) by selection (reorders v): the middle value, or the mean of the two middle values.
+double medianSelect(double* v, size_t n) {
+  const size_t m = n / 2;
+  std::nth_element(v, v + m, v + n);
   const double hi = v[m];
   if (n % 2) return hi;
-  return 0.5 * (*std::max_element(v.begin(), v.begin() + std::ptrdiff_t(m)) + hi);
+  return 0.5 * (*std::max_element(v, v + m) + hi);
 }
+
+}  // namespace
+
+double median(std::vector<double>& v) {
+  const size_t n = v.size(), m = n / 2;
+  if (n < 8192) return medianSelect(v.data(), n);
+  // The middle values lie between two quantiles of a regular sample with high probability: one pass keeps the
+  // values of that band, and only the band is selected in. The ranks are exact, so the result is the same as
+  // selecting in all of v; if the band misses a middle value, the whole of v is selected.
+  const size_t k0 = n % 2 ? m : m - 1;  // ranks k0 .. m are needed
+  const size_t stride = std::max<size_t>(8, n / 4096), ns = n / stride;
+  std::vector<double>& s = buffer<double, TagMedianSample>(ns);
+  for (size_t i = 0; i < ns; i++) s[i] = v[i * stride];
+  const double dev = 2.0 * std::sqrt(double(ns)) + 1.0;  // about four standard deviations of a sample rank
+  const double r0 = double(k0) / double(n) * double(ns) - dev, r1 = double(m) / double(n) * double(ns) + dev;
+  const size_t ia = r0 > 0 ? size_t(r0) : 0, ib = std::max(ia, std::min(ns - 1, size_t(r1)));
+  std::nth_element(s.begin(), s.begin() + std::ptrdiff_t(ia), s.end());
+  const double lo = s[ia];
+  std::nth_element(s.begin() + std::ptrdiff_t(ia), s.begin() + std::ptrdiff_t(ib), s.end());
+  const double hi = s[ib];
+  std::vector<double>& band = buffer<double, TagMedianBand>(n);
+  size_t below = 0, nb = 0;
+  for (size_t i = 0; i < n; i++) {
+    const double x = v[i];
+    band[nb] = x;
+    nb += (x >= lo) & (x <= hi);
+    below += x < lo;
+  }
+  if (below > k0 || below + nb <= m) return medianSelect(v.data(), n);
+  // ranks below .. below + nb - 1 of v are the band in order: rank m is rank m - below of the band
+  const size_t j = m - below;
+  std::nth_element(band.begin(), band.begin() + std::ptrdiff_t(j), band.begin() + std::ptrdiff_t(nb));
+  const double mid = band[j];
+  if (n % 2) return mid;
+  return 0.5 * (*std::max_element(band.begin(), band.begin() + std::ptrdiff_t(j)) + mid);  // j >= 1: rank m - 1
+}
+
+namespace {
 
 // Solves H d = g (7x7, symmetric positive definite up to the regularisation) by Gaussian elimination with pivoting.
 bool solve7(double H[7][7], double g[7], double d[7]) {
