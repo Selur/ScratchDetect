@@ -10,7 +10,6 @@
 #include "VapourSynth4.h"
 #include "core/analysis.hpp"
 #include "core/render.hpp"
-#include "core/spatial.hpp"
 #include "params.hpp"
 #include "props.hpp"
 #include "version.hpp"
@@ -116,17 +115,12 @@ const VSFrame* VS_CC getFrame(int n, int reason, void* instance, void** frameDat
     return nullptr;
   }
   const VSFrame* src = vsapi->addFrameRef(source.frame(n));
-  std::vector<double> grey;
-  if (d->p.maskmode == 1) {
-    ConstPlanes in;
-    for (int i = 0; i < d->f.planes; i++) {
-      in.ptr[i] = vsapi->getReadPtr(src, i);
-      in.stride[i] = vsapi->getStride(src, i);
-    }
-    grey = greyImage(d->f, in);
+  ConstPlanes in;
+  for (int i = 0; i < d->f.planes; i++) {
+    in.ptr[i] = vsapi->getReadPtr(src, i);
+    in.stride[i] = vsapi->getStride(src, i);
   }
-  const std::vector<uint8_t> mask =
-      buildMask(d->f, segs, MaskOptions{d->p.maskpad, d->p.maskmode, d->p.maskthr}, grey.empty() ? nullptr : &grey);
+  const std::vector<uint8_t> mask = buildMask(d->f, segs, MaskOptions{d->p.maskpad, d->p.maskmode, d->p.maskthr}, &in);
 
   VSFrame* dst;
   if (d->p.mode == 0) {

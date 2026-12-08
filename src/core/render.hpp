@@ -16,9 +16,8 @@ struct MaskOptions {
 };
 
 // Binary luma-size mask (1 = scratch) of the kept segments; rejected segments are not part of it. Mode 1 needs the
-// grey image of the frame (code values of f, as made by greyImage); mode 0 ignores it.
-std::vector<uint8_t> buildMask(const Format& f, const Segments& segs, const MaskOptions& o,
-                               const std::vector<double>* grey);
+// source planes of the frame (it reads grey values near the segments only); mode 0 ignores them.
+std::vector<uint8_t> buildMask(const Format& f, const Segments& segs, const MaskOptions& o, const ConstPlanes* src);
 
 // Luma (Gray/YUV) or all planes (RGB) = peak where the mask is set, 0 elsewhere; YUV chroma neutral.
 void renderMask(const Format& f, const std::vector<uint8_t>& mask, const Planes& dst);

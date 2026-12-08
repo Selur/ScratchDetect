@@ -29,16 +29,12 @@ void readGrey(const Format& f, const ConstPlanes& src, std::vector<double>& g) {
     }
     return;
   }
-  // Matlab rgb2gray weights; integer formats are rounded to code values like rgb2gray on integer images.
   for (int y = 0; y < h; y++) {
     const T* r = row<T>(src, 0, y);
     const T* gg = row<T>(src, 1, y);
     const T* b = row<T>(src, 2, y);
-    for (int x = 0; x < w; x++) {
-      const double v = 0.298936021293775 * double(r[x]) + 0.587043074451121 * double(gg[x]) +
-                       0.114020904255103 * double(b[x]);
-      g[size_t(y) * size_t(w) + size_t(x)] = f.fp ? v : std::nearbyint(v);
-    }
+    for (int x = 0; x < w; x++)
+      g[size_t(y) * size_t(w) + size_t(x)] = greyOfRgb(double(r[x]), double(gg[x]), double(b[x]), f.fp);
   }
 }
 

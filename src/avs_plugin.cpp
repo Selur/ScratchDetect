@@ -11,7 +11,6 @@
 #include "core/analysis.hpp"
 #include "core/kernels.hpp"
 #include "core/render.hpp"
-#include "core/spatial.hpp"
 #include "params.hpp"
 #include "props.hpp"
 #include "version.hpp"
@@ -84,17 +83,12 @@ class ScratchDetectAvs : public GenericVideoFilter {
     AvsSource source(child, planes_, f_.planes, env);
     const Segments segs = analysis_->process(n, source);
     PVideoFrame src = source.frame(n);
-    std::vector<double> grey;
-    if (p_.maskmode == 1) {
-      ConstPlanes in;
-      for (int i = 0; i < f_.planes; i++) {
-        in.ptr[i] = src->GetReadPtr(planes_[i]);
-        in.stride[i] = src->GetPitch(planes_[i]);
-      }
-      grey = greyImage(f_, in);
+    ConstPlanes in;
+    for (int i = 0; i < f_.planes; i++) {
+      in.ptr[i] = src->GetReadPtr(planes_[i]);
+      in.stride[i] = src->GetPitch(planes_[i]);
     }
-    const std::vector<uint8_t> mask =
-        buildMask(f_, segs, MaskOptions{p_.maskpad, p_.maskmode, p_.maskthr}, grey.empty() ? nullptr : &grey);
+    const std::vector<uint8_t> mask = buildMask(f_, segs, MaskOptions{p_.maskpad, p_.maskmode, p_.maskthr}, &in);
 
     PVideoFrame dst;
     if (p_.mode == 0) {

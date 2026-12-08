@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstring>
 
+#include "core/spatial.hpp"
+
 namespace sd {
 
 namespace {
@@ -48,14 +50,15 @@ void bandSegment(const Format& f, const Segment& s, int pad, std::vector<uint8_t
 // the paper's sigma = 4, so a row where the scratch fades keeps a thin centre line. Per row only the run through the
 // lowest weighted pixel near the centre is kept. Blocks on a background too dark (dark scratch) or too bright (light
 // scratch) to tell scratch from background fall back to the band.
-void pixelSegment(const Format& f, const Segment& s, const MaskOptions& o, const std::vector<double>& grey,
+template <typename T>
+void pixelSegment(const Format& f, const Segment& s, const MaskOptions& o, const ConstPlanes& src,
                   std::vector<uint8_t>& m) {
   const int w = f.width, h = f.height;
   const int ya = std::max(0, int(std::ceil(s.y0)));
   const int yb = std::min(h - 1, int(std::floor(s.y1)));
   if (ya > yb) return;
   const double to8 = f.fp ? 255.0 : 1.0 / double(1 << (f.bits - 8));
-  auto g1 = [&](int x, int y) { return grey[size_t(y) * size_t(w) + size_t(x)] * to8; };
+  auto g1 = [&](int x, int y) { return greyAt<T>(f, src, x, y) * to8; };
   // Grain is much stronger than a faint scratch row by row: smooth 1-2-1 along the (nearly vertical) scratch.
   auto g = [&](int x, int y) {
     return (g1(x, std::max(0, y - 1)) + 2.0 * g1(x, y) + g1(x, std::min(h - 1, y + 1))) * 0.25;
@@ -162,13 +165,18 @@ void fillRow(const Format& f, uint8_t* row, int xa, int xb, bool peak, bool chro
 
 }  // namespace
 
-std::vector<uint8_t> buildMask(const Format& f, const Segments& segs, const MaskOptions& o,
-                               const std::vector<double>* grey) {
+std::vector<uint8_t> buildMask(const Format& f, const Segments& segs, const MaskOptions& o, const ConstPlanes* src) {
   std::vector<uint8_t> m(size_t(f.width) * size_t(f.height), 0);
   for (const Segment& s : segs) {
     if (s.rejected) continue;
-    if (o.mode == 1 && grey) {
-      pixelSegment(f, s, o, *grey, m);
+    if (o.mode == 1 && src) {
+      if (f.fp) {
+        pixelSegment<float>(f, s, o, *src, m);
+      } else if (f.bits > 8) {
+        pixelSegment<uint16_t>(f, s, o, *src, m);
+      } else {
+        pixelSegment<uint8_t>(f, s, o, *src, m);
+      }
     } else {
       bandSegment(f, s, o.pad, m);
     }
