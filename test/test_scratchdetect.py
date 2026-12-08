@@ -23,8 +23,9 @@ def check(ok, what):
         print('FAIL', what)
 
 
-def synthetic(fmt, width=320, height=240, frames=3, seed=1):
-    """Smooth random texture with noise."""
+def synthetic(fmt, width=320, height=240, frames=3, seed=1, scratches=()):
+    """Smooth random texture with noise. scratches: (x at top, x at bottom, y0, y1, depth) as fractions of the frame;
+    a 2 pixel wide line darker (depth > 0) or brighter (depth < 0) by |depth| on luma / all RGB planes."""
     clip = core.std.BlankClip(width=width, height=height, format=fmt, length=frames)
 
     def fill(n, f):
@@ -34,7 +35,14 @@ def synthetic(fmt, width=320, height=240, frames=3, seed=1):
             h, w = a.shape
             yy, xx = np.mgrid[0:h, 0:w]
             noise = np.random.default_rng(seed + 10 * n + p).normal(0, 0.01, (h, w))
-            base = np.clip(0.5 + 0.2 * np.sin(xx / 17.0 + n) * np.cos(yy / 23.0) + noise, 0.0, 1.0)
+            base = 0.5 + 0.2 * np.sin(xx / 17.0 + n) * np.cos(yy / 23.0) + noise
+            if p == 0 or out.format.color_family == vs.RGB:
+                for xt, xb, y0, y1, depth in scratches:
+                    rows = np.arange(int(y0 * h), int(y1 * h))
+                    xc = (xt + (xb - xt) * rows / (h - 1)) * w
+                    for dx in (0, 1):
+                        base[rows, np.clip(np.round(xc).astype(int) + dx, 0, w - 1)] -= depth
+            base = np.clip(base, 0.0, 1.0)
             if out.format.sample_type == vs.FLOAT:
                 a[...] = (base - (0.5 if out.format.color_family == vs.YUV and p > 0 else 0.0)).astype(np.float32)
             else:
@@ -107,8 +115,85 @@ def test_invalid():
             pass
 
 
+def segments(frame):
+    v = list(frame.props.get('ScratchSegments', []))
+    return [tuple(v[i:i + 6]) for i in range(0, len(v), 6)]
+
+
+SCRATCHES = [(0.3, 0.3, 0.0, 1.0, 0.06),     # vertical, full height, dark
+             (0.62, 0.70, 0.2, 0.8, -0.05),  # slanted (~10 % of the width over the height), partial, bright
+             (0.85, 0.85, 0.5, 1.0, 0.05)]   # lower half, fainter
+
+
+def test_detection():
+    w, h = 320, 240
+    for fmt in FORMATS:
+        name = vs.core.get_video_format(fmt).name
+        src = synthetic(fmt, w, h, scratches=SCRATCHES)
+        for n in range(src.num_frames):
+            with core.scratchdetect.ScratchDetect(src, mode=2, tradius=0).get_frame(n) as f:
+                segs = segments(f)
+                check(f.props['ScratchCount'] == len(segs), f'{name}: ScratchCount matches ScratchSegments')
+            # Faint scratches over steep texture can be split or partly missed (c2 rejects steps, as in the
+            # paper): require that the segments on a scratch cover most of its rows and that none is elsewhere.
+            covered = [np.zeros(h, bool) for _ in SCRATCHES]
+            for x0, sy0, x1, sy1, lognfa, width in segs:
+                ys = np.arange(int(sy0), int(sy1) + 1)
+                xs = x0 + (x1 - x0) * (ys - sy0) / max(sy1 - sy0, 1)
+                on = None
+                for k, (xt, xb, y0, y1, _) in enumerate(SCRATCHES):
+                    want = (xt + (xb - xt) * ys / (h - 1)) * w + 0.5
+                    if np.all(np.abs(xs - want) <= 3) and ys[0] >= y0 * h - 2 and ys[-1] < y1 * h + 2:
+                        on = k
+                check(on is not None, f'{name} frame {n}: segment {x0:.0f},{sy0:.0f}-{x1:.0f},{sy1:.0f} on a scratch')
+                check(lognfa < 0 and 1 <= width <= 6, f'{name} frame {n}: log10 NFA {lognfa:.1f}, width {width}')
+                if on is not None:
+                    covered[on][ys] = True
+            for k, (xt, xb, y0, y1, _) in enumerate(SCRATCHES):
+                frac = covered[k].sum() / ((y1 - y0) * h)
+                check(frac >= 0.4, f'{name} frame {n}: scratch at x {xt:.2f}..{xb:.2f} covered {frac:.2f}')
+
+
+def test_mask_and_mark():
+    w, h = 320, 240
+    for fmt in (vs.GRAY8, vs.YUV420P10, vs.RGBS):
+        name = vs.core.get_video_format(fmt).name
+        src = synthetic(fmt, w, h, frames=1, scratches=SCRATCHES)
+        with core.scratchdetect.ScratchDetect(src, mode=0, tradius=0, maskpad=1).get_frame(0) as f:
+            m = np.array(f[0])
+            peak = 1.0 if f.format.sample_type == vs.FLOAT else (1 << f.format.bits_per_sample) - 1
+            segs = segments(f)
+            check(abs(f.props['ScratchCoverage'] - np.mean(m == peak)) < 1e-9, f'{name}: coverage = mask fraction')
+            # every mask pixel near a scratch, every scratch row of the full-height scratch in the mask
+            col = int(round(SCRATCHES[0][0] * w))
+            check(np.all((m[:, col - 3:col + 5] == peak).any(1)), f'{name}: full-height scratch masked in every row')
+            ys, xs = np.nonzero(m == peak)
+            near = np.zeros(len(xs), bool)
+            for xt, xb, y0, y1, _ in SCRATCHES:
+                xc = (xt + (xb - xt) * ys / (h - 1)) * w
+                near |= (np.abs(xs - xc) <= 6) & (ys >= y0 * h - 2) & (ys < y1 * h + 2)
+            check(near.all(), f'{name}: mask only near scratches')
+            check(len(segs) > 0, f'{name}: mask has segments')
+        with core.scratchdetect.ScratchDetect(src, mode=1, tradius=0).get_frame(0) as f:
+            a = np.array(f[0])
+            x0, y0, x1, y1 = (int(round(v)) for v in segments(f)[0][:4])
+            peak = 1.0 if f.format.sample_type == vs.FLOAT else (1 << f.format.bits_per_sample) - 1
+            check(a[(y0 + y1) // 2, (x0 + x1) // 2] == peak, f'{name}: mark draws the centre line white')
+
+
+def test_request_order():
+    src = synthetic(vs.YUV420P8, frames=6, scratches=SCRATCHES)
+    sd = core.scratchdetect.ScratchDetect(src, mode=2, tradius=0)
+    forward = [segments(f) for f in sd.frames()]
+    backward = [segments(sd.get_frame(n)) for n in reversed(range(6))][::-1]
+    check(forward == backward, 'same segments for any request order')
+
+
 test_formats_and_modes()
 test_properties_kept()
 test_invalid()
+test_detection()
+test_mask_and_mark()
+test_request_order()
 print('failures:', failures)
 sys.exit(1 if failures else 0)

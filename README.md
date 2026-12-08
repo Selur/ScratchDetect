@@ -1,7 +1,7 @@
 # ScratchDetect — line scratch detection in films for AviSynth+ and VapourSynth
 
-> **Status: in development.** The plugin interface, formats, output modes and frame properties are in place; the
-> detection itself is not implemented yet, so every frame reports no scratches.
+> **Status: in development.** The spatial (per-frame) detection works; the temporal step is not implemented yet, so
+> `tradius`, `mthresh`, `tmaxangle`, `scenecut` and `ecr` have no effect and `ScratchRejected` is always 0.
 
 ScratchDetect finds vertical line scratches in old film scans: thin bright or dark lines that run roughly vertically
 and stay in place for several frames. It reports each scratch as a segment (start, end, certainty, width) in frame

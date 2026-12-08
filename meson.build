@@ -5,8 +5,10 @@ project('ScratchDetect', 'cpp',
 )
 
 sources = [
+  'src/core/acontrario.cpp',
   'src/core/detector.cpp',
   'src/core/render.cpp',
+  'src/core/spatial.cpp',
   'src/avs_plugin.cpp',
   'src/vs_plugin.cpp',
 ]
