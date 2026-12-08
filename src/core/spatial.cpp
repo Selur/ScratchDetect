@@ -120,40 +120,49 @@ Segments spatialSegments(const std::vector<double>& grey, const Format& f, const
   Gauss3Rows gauss(grey.data(), w, h, k);
   std::vector<double>& g = buffer<double, TagGauss>(size_t(w));
 
+  const int side = std::max(int(std::nearbyint(double(w) / double(p.box))), 1);
+  const int hs = side / 2;
   // c1: distance to the median of x-2, x-1, x+1, x+2; c2: left/right means (x-5..x-3, x+3..x+5) alike.
   // The middle two of four values are max(min(a, b), min(c, d)) and min(max(a, b), max(c, d)).
-  std::vector<double>& dev = buffer<double, TagDev>(size_t(w) * size_t(h));
-  std::vector<uint8_t>& c2 = buffer<uint8_t, TagC2>(size_t(w) * size_t(h));
+  // Produced row by row ahead of the threshold pass below, which needs rows y .. y + hs of the distances for row y
+  // (the later ones through the summed-area table): kept in a ring instead of whole images.
+  const int nring = (p.kappa > 0 ? hs : 0) + 2;
+  std::vector<double>& dev = buffer<double, TagDev>(size_t(nring) * size_t(w));
+  std::vector<uint8_t>& c2 = buffer<uint8_t, TagC2>(size_t(nring) * size_t(w));
+  auto devRow = [&](int y) { return &dev[size_t(y % nring) * size_t(w)]; };
+  auto c2Row = [&](int y) { return &c2[size_t(y % nring) * size_t(w)]; };
   const double savg = p.savg * scale;
   auto cx = [w](int x) { return std::min(std::max(x, 0), w - 1); };
-  for (int y = 0; y < h; y++) {
-    gauss.row(y, g.data());
-    k.round(g.data(), size_t(w), scale);
-    SD_LAP(kProfGauss);
-    const double* r = g.data();
-    double* d = &dev[size_t(y) * size_t(w)];
-    uint8_t* c = &c2[size_t(y) * size_t(w)];
-    auto px = [&](int x, double a0, double a1, double a3, double a4, double l0, double l1, double l2, double r0,
-                  double r1, double r2) {
-      const double lo = std::max(std::min(a0, a1), std::min(a3, a4));
-      const double hi = std::min(std::max(a0, a1), std::max(a3, a4));
-      const double med = 0.5 * (lo + hi);
-      const double left = ((l0 + l1) + l2) / 3.0;
-      const double right = ((r0 + r1) + r2) / 3.0;
-      d[x] = std::fabs(r[x] - med);
-      c[x] = std::fabs(left - right) <= savg;
-    };
-    auto clamped = [&](int x) {
-      px(x, r[cx(x - 2)], r[cx(x - 1)], r[cx(x + 1)], r[cx(x + 2)], r[cx(x - 5)], r[cx(x - 4)], r[cx(x - 3)],
-         r[cx(x + 3)], r[cx(x + 4)], r[cx(x + 5)]);
-    };
-    const int xa = std::min(5, w), xb = std::max(w - 5, xa);
-    for (int x = 0; x < xa; x++) clamped(x);
-    k.criteria(r, d, c, xa, xb, savg);
-    for (int x = xb; x < w; x++) clamped(x);
-    SD_LAP(kProfCriteria);
-  }
-  const int side = std::max(int(std::nearbyint(double(w) / double(p.box))), 1);
+  int produced = 0;  // rows of dev and c2 computed so far
+  auto produce = [&](int last) {  // rows up to last
+    for (int y = produced; y <= std::min(last, h - 1); y = ++produced) {
+      gauss.row(y, g.data());
+      k.round(g.data(), size_t(w), scale);
+      SD_LAP(kProfGauss);
+      const double* r = g.data();
+      double* d = devRow(y);
+      uint8_t* c = c2Row(y);
+      auto px = [&](int x, double a0, double a1, double a3, double a4, double l0, double l1, double l2, double r0,
+                    double r1, double r2) {
+        const double lo = std::max(std::min(a0, a1), std::min(a3, a4));
+        const double hi = std::min(std::max(a0, a1), std::max(a3, a4));
+        const double med = 0.5 * (lo + hi);
+        const double left = ((l0 + l1) + l2) / 3.0;
+        const double right = ((r0 + r1) + r2) / 3.0;
+        d[x] = std::fabs(r[x] - med);
+        c[x] = std::fabs(left - right) <= savg;
+      };
+      auto clamped = [&](int x) {
+        px(x, r[cx(x - 2)], r[cx(x - 1)], r[cx(x + 1)], r[cx(x + 2)], r[cx(x - 5)], r[cx(x - 4)], r[cx(x - 3)],
+           r[cx(x + 3)], r[cx(x + 4)], r[cx(x + 5)]);
+      };
+      const int xa = std::min(5, w), xb = std::max(w - 5, xa);
+      for (int x = 0; x < xa; x++) clamped(x);
+      k.criteria(r, d, c, xa, xb, savg);
+      for (int x = xb; x < w; x++) clamped(x);
+      SD_LAP(kProfCriteria);
+    }
+  };
   const double smed = p.smed * scale;
   std::vector<uint8_t>& c1 = buffer<uint8_t, TagC1>(size_t(w) * size_t(h));
   thread_local Grid grid;
@@ -161,9 +170,8 @@ Segments spatialSegments(const std::vector<double>& grey, const Format& f, const
   grid.h = h;
   grid.b.resize(size_t(w) * size_t(h));
   if (p.kappa > 0) {
-    const int hs = side / 2;
     // Rows y - hs .. y + hs + 1 of the summed-area table are in use for row y.
-    IntegralRows<double, double> ii(dev.data(), w, 2 * hs + 2, buffer<double, TagKappaIntegral>(0),
+    IntegralRows<double, double> ii(devRow, w, 2 * hs + 2, buffer<double, TagKappaIntegral>(0),
                                     buffer<double, TagKappaCols>(0));
     const BoxBounds bx(w, -hs, hs + 1), by(h, -hs, hs + 1);
     // Columns whose box is not clipped left or right: constant box width and area within a row, one kernel call.
@@ -171,24 +179,37 @@ Segments spatialSegments(const std::vector<double>& grey, const Format& f, const
     for (int y = 0; y < h; y++) {
       const size_t o = size_t(y) * size_t(w);
       const int y0 = by.a[size_t(y)], y1 = by.b[size_t(y)];
+      produce(y + hs);                // the distances the summed-area rows up to y1 = y + hs + 1 need
       const double* r1 = ii.row(y1);  // the higher row first: the lower one is then still in the ring
       const double* r0 = ii.row(y0);
+      const double* d = devRow(y);
       auto edge = [&](int x) {
         const int x0 = bx.a[size_t(x)], x1 = bx.b[size_t(x)];
         const double s = r1[x1] - r0[x1] - r1[x0] + r0[x0];
         const double mean = s / double(std::max((y1 - y0) * (x1 - x0), 1));
-        c1[o + size_t(x)] = dev[o + size_t(x)] >= std::max(smed, p.kappa * mean);
+        c1[o + size_t(x)] = d[x] >= std::max(smed, p.kappa * mean);
       };
       for (int x = 0; x < xa; x++) edge(x);
-      k.kappaRow(r0, r1, &dev[o], &c1[o], xa, xb, -hs, hs + 1, double(std::max((y1 - y0) * (2 * hs + 1), 1)),
-                 p.kappa, smed);
+      k.kappaRow(r0, r1, d, &c1[o], xa, xb, -hs, hs + 1, double(std::max((y1 - y0) * (2 * hs + 1), 1)), p.kappa,
+                 smed);
       for (int x = xb; x < w; x++) edge(x);
+      const uint8_t* c = c2Row(y);
+      for (int x = 0; x < w; x++) grid.b[o + size_t(x)] = c1[o + size_t(x)] & c[x];
+      SD_LAP(kProfKappa);
     }
   } else {
-    for (size_t i = 0; i < dev.size(); i++) c1[i] = dev[i] >= smed;
+    for (int y = 0; y < h; y++) {
+      produce(y);
+      const size_t o = size_t(y) * size_t(w);
+      const double* d = devRow(y);
+      const uint8_t* c = c2Row(y);
+      for (int x = 0; x < w; x++) {
+        c1[o + size_t(x)] = d[x] >= smed;
+        grid.b[o + size_t(x)] = c1[o + size_t(x)] & c[x];
+      }
+      SD_LAP(kProfKappa);
+    }
   }
-  for (size_t i = 0; i < c1.size(); i++) grid.b[i] = c1[i] & c2[i];
-  SD_LAP(kProfKappa);
 
   localProbability(grid, side, k);
   SD_LAP(kProfDensity);

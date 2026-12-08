@@ -209,7 +209,7 @@ void localProbability(Grid& g, int side, const KernelTable& k) {
   const int w = g.w, h = g.h;
   // Label counts: integer sums are exact, so they equal the double sums of any order.
   // Rows y - side + 1 .. y + side of the summed-area table are in use for row y.
-  IntegralRows<uint8_t, int32_t> ii(g.b.data(), w, 2 * side + 1, buffer<int32_t, TagDensityIntegral>(0),
+  IntegralRows<uint8_t, int32_t> ii([&](int y) { return &g.b[size_t(y) * size_t(w)]; }, w, 2 * side + 1, buffer<int32_t, TagDensityIntegral>(0),
                                     buffer<int32_t, TagDensityCols>(0));
   const double floor = 1.0 / double(side * side), ceil = 1.0 - 1e-9;
   const BoxBounds up(h, -side + 1, 1), down(h, 0, side), left(w, -side + 1, 1), right(w, 0, side);
