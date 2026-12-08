@@ -1,7 +1,7 @@
 project('ScratchDetect', 'cpp',
   default_options : ['buildtype=release', 'b_ndebug=if-release', 'cpp_std=c++17'],
   meson_version : '>=0.64.0',
-  version : '0.1.0'
+  version : '0.2.0'
 )
 
 # Analysis code shared by the plugin, the tests and the benchmarks.
