@@ -101,7 +101,7 @@ def test_invalid():
     bad = [dict(mode=3), dict(tradius=-1), dict(eps=20.0), dict(smed=0.0), dict(kappa=-1.0), dict(box=1),
            dict(maxangle=50.0), dict(minlen=0.0), dict(exclusion=-1), dict(mthresh=0.0), dict(scenecut=-2),
            dict(ecr=0.0), dict(maskpad=-1), dict(maskmode=2), dict(maskthr=300.0), dict(consensus=-1.0),
-           dict(opt=6)]
+           dict(polarity=2), dict(opt=6)]
     for kw in bad:
         try:
             core.scratchdetect.ScratchDetect(src, **kw)
@@ -153,6 +153,26 @@ def test_detection():
             for k, (xt, xb, y0, y1, _) in enumerate(SCRATCHES):
                 frac = covered[k].sum() / ((y1 - y0) * h)
                 check(frac >= 0.4, f'{name} frame {n}: scratch at x {xt:.2f}..{xb:.2f} covered {frac:.2f}')
+
+
+def test_polarity():
+    # SCRATCHES: a dark one at x 0.3 and a bright one at x 0.62..0.70 (and a faint dark one, whose flank can count
+    # as bright). polarity keeps one kind only; the two kinds together are the segments found without it.
+    w, h = 320, 240
+    for fmt in (vs.GRAY8, vs.YUV420P10, vs.RGBS):
+        name = vs.core.get_video_format(fmt).name
+        src = synthetic(fmt, w, h, frames=1, scratches=SCRATCHES)
+        got = {}
+        for pol in (0, 1, -1):
+            with core.scratchdetect.ScratchDetect(src, mode=2, tradius=0, polarity=pol).get_frame(0) as f:
+                got[pol] = segments(f)
+        dark = lambda segs: near(segs, 0.3 * w + 0.5)
+        bright = lambda segs: [s for s in segs if 0.62 * w - 4 <= (s[0] + s[2]) / 2 <= 0.70 * w + 4]
+        check(dark(got[0]) and bright(got[0]), f'{name}: bright and dark scratches found')
+        check(bright(got[1]) == bright(got[0]) and not dark(got[1]), f'{name}: polarity=1 keeps the bright scratch')
+        check(dark(got[-1]) == dark(got[0]) and not bright(got[-1]), f'{name}: polarity=-1 keeps the dark scratch')
+        check(not set(got[1]) & set(got[-1]) and [s for s in got[0] if s in got[1] or s in got[-1]] == got[0],
+              f'{name}: every segment is of one kind')
 
 
 def test_mask_and_mark():
@@ -331,6 +351,7 @@ test_formats_and_modes()
 test_properties_kept()
 test_invalid()
 test_detection()
+test_polarity()
 test_mask_and_mark()
 test_request_order()
 test_temporal()

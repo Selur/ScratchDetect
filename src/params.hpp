@@ -37,6 +37,7 @@ struct Params {
   double maskthr = 5.0;    // maskmode 1: minimum distance of a scratch pixel beyond the block mean (8-bit levels)
   double consensus = 0.0;  // temporal: reject a detection whose grey level, followed with the scene, never falls by
                            // consensus x its own contrast inside the window; 0 = no such test
+  int polarity = 0;        // 0 = bright and dark scratches, 1 = only bright ones, -1 = only dark ones
   int opt = -1;            // -1 = best, 0 = C, 1 = SSE2, 2 = SSE4.1, 3 = AVX, 4 = AVX2, 5 = NEON
 };
 
@@ -60,6 +61,7 @@ inline Params buildParams(const Args& a) {
   p.maskmode = a.i("maskmode", p.maskmode);
   p.maskthr = a.f("maskthr", p.maskthr);
   p.consensus = a.f("consensus", p.consensus);
+  p.polarity = a.i("polarity", p.polarity);
   p.opt = a.i("opt", p.opt);
 
   auto bad = [](const std::string& m) { throw std::runtime_error("ScratchDetect: " + m); };
@@ -81,6 +83,7 @@ inline Params buildParams(const Args& a) {
   if (p.maskmode < 0 || p.maskmode > 1) bad("maskmode must be 0 or 1.");
   if (!(p.maskthr >= -255.0 && p.maskthr <= 255.0)) bad("maskthr must be between -255..255.");
   if (!(p.consensus >= 0.0 && p.consensus <= 10.0)) bad("consensus must be between 0..10.");
+  if (p.polarity < -1 || p.polarity > 1) bad("polarity must be -1, 0 or 1.");
   if (p.opt < -1 || p.opt > 5) bad("opt must be between -1..5.");
   return p;
 }

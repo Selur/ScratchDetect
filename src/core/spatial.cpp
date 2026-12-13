@@ -227,6 +227,17 @@ Segments spatialSegments(const std::vector<double>& grey, const Format& f, const
   std::vector<int> widths;
   for (const LineSegment& s : segs) {
     if (double(s.ys.back() - s.ys.front() + 1) < minlen) continue;
+    if (p.polarity != 0) {
+      // Bright or dark: the segment's pixels against the mean of the pixels 3 columns left and right, summed along
+      // the segment (the grey image, not the blurred one).
+      double sum = 0.0;
+      for (size_t q = 0; q < s.ys.size(); q++) {
+        const double* r = &grey[size_t(s.ys[q]) * size_t(w)];
+        const int x = s.xs[q];
+        sum += r[x] - 0.5 * (r[std::max(x - 3, 0)] + r[std::min(x + 3, w - 1)]);
+      }
+      if ((sum >= 0.0 ? 1 : -1) != p.polarity) continue;
+    }
     Segment o;
     o.x0 = float(s.xs.front());
     o.y0 = float(s.ys.front());

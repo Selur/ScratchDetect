@@ -80,6 +80,7 @@ print(p['ScratchCount'], p.get('ScratchSegments'))
 | `maskmode` | int | 0 | mask: 0 = band of the estimated scratch width; 1 = only the scratch pixels inside a band around each scratch (block-wise threshold against a Gaussian-weighted local mean, after Liu, Liu, Yan, Heritage Science 12:5, 2024) |
 | `maskthr` | float | 5 | `maskmode=1`: a pixel belongs to the scratch if it is darker (light scratches: brighter) than the local block mean by more than this (8-bit grey levels) |
 | `consensus` | float | 0 | temporal, optional: rejects a detection that is there in every frame of the window. A scratch flickers: somewhere in the window the picture at its place, followed with the scene, is less bright (dark scratches: less dark). A detection is rejected if this difference never reaches `consensus` × its own contrast against its surroundings. This also removes thin vertical objects in shots without motion, which the motion test cannot; it costs time (every frame of the window is read) and removes scratches that stay unchanged through the whole window. 0 = off; 0.5 is a careful value |
+| `polarity` | int | 0 | 0 = bright and dark scratches, 1 = only bright ones, -1 = only dark ones. Where the scratches of a film are all of one kind, this removes the detections of the other kind |
 | `opt` | int | -1 | instruction set: -1 = best available, 0 = C, 1 = SSE2, 2 = SSE4.1, 3 = AVX, 4 = AVX2, 5 = NEON (arm64); all give the same results |
 
 ## Frame properties
