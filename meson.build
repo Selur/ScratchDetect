@@ -8,6 +8,7 @@ project('ScratchDetect', 'cpp',
 core = [
   'src/core/acontrario.cpp',
   'src/core/analysis.cpp',
+  'src/core/consensus.cpp',
   'src/core/cpu.cpp',
   'src/core/motion.cpp',
   'src/core/scenecut.cpp',

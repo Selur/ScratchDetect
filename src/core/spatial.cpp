@@ -249,6 +249,11 @@ Segments spatialSegments(const std::vector<double>& grey, const Format& f, const
       std::nth_element(widths.begin(), widths.begin() + (widths.size() - 1) / 2, widths.end());
       o.width = float(widths[(widths.size() - 1) / 2]);
     }
+    if (p.consensus > 0 && p.tradius > 0 && w <= int(kNoPixel)) {  // wider frames: columns do not fit, no test
+      std::vector<uint16_t> px(size_t(s.ys.back() - s.ys.front() + 1), kNoPixel);
+      for (size_t q = 0; q < s.ys.size(); q++) px[size_t(s.ys[q] - s.ys.front())] = uint16_t(s.xs[q]);
+      o.px = std::make_shared<const std::vector<uint16_t>>(std::move(px));
+    }
     out.push_back(o);
   }
   SD_LAP(kProfWidth);

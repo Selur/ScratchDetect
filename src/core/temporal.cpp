@@ -10,9 +10,6 @@
 
 namespace sd {
 
-namespace {
-
-// Matrix mapping coordinates of frame t to frame r; motions[i - lo] maps frame i to i+1.
 Affine toReference(const std::vector<Affine>& motions, int lo, int t, int r) {
   Affine m = kIdentity;
   if (t < r) {
@@ -22,6 +19,8 @@ Affine toReference(const std::vector<Affine>& motions, int lo, int t, int r) {
   }
   return m;
 }
+
+namespace {
 
 struct Point {
   int t, i;       // frame, segment index

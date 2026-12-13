@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstdint>
 
+#include "core/consensus.hpp"
 #include "core/prof.hpp"
 #include "core/scenecut.hpp"
 #include "core/spatial.hpp"
@@ -84,10 +85,73 @@ std::vector<int> Analysis::prepare(int n, Pin& pin) {
       }
     }
   }
+  if (p_.consensus > 0) {
+    // The consensus test reads every frame of the window, unless frame n is known to have no segments. The window
+    // follows from the scene cuts; where those are not known yet, every frame it can reach is requested.
+    auto ready = [](const auto& map, int t) {
+      const auto it = map.find(t);
+      return it != map.end() && it->second.wait_for(std::chrono::seconds(0)) == std::future_status::ready ? &it->second
+                                                                                                           : nullptr;
+    };
+    bool none = false;
+    std::vector<int8_t> cut(size_t(b - a + 1), -1);  // -1: not known
+    try {
+      if (const auto* s = ready(pin.segs, n)) none = s->get().empty();
+      for (int t = a + 1; t <= b && !none; t++)
+        if (const auto* c = ready(pin.cut, t)) cut[size_t(t - a)] = c->get();
+    } catch (...) {
+      // A failed result: the request that needs it reports the error.
+    }
+    if (!none) {
+      const auto [lo, hi] = reach(n, a, b, cut);
+      for (int t = lo; t <= hi; t++) need[size_t(t - a)] = 1;
+    }
+  }
   std::vector<int> frames;
   for (int t = a; t <= b; t++)
     if (need[size_t(t - a)]) frames.push_back(t);
   return frames;
+}
+
+Window Analysis::windowOf(int n, int s0, int s1, bool startCut, bool endCut) const {
+  const int R = p_.tradius;
+  Window win;
+  win.ref = n;
+  win.lo = std::max(s0, std::min(n - R, s1 - 2 * R));
+  win.hi = std::min(s1, std::max(n + R, s0 + 2 * R));
+  win.wholeShot = startCut && endCut && win.lo == s0 && win.hi == s1;
+  return win;
+}
+
+std::pair<int, int> Analysis::reach(int n, int a, int b, const std::vector<int8_t>& cut) const {
+  const int R = p_.tradius;
+  // First frame of the shot, or how far down no cut is known for sure.
+  int s0 = a, s1 = b, down = n, up = n;
+  bool lower = true, upper = true;  // the shot border on that side is known
+  for (int t = n; t > a; t--) {
+    const int c = cut[size_t(t - a)];
+    if (c == 1) s0 = t;
+    if (c < 0) lower = false;
+    if (c != 0) break;
+    down = t - 1;
+  }
+  for (int t = n + 1; t <= b; t++) {
+    const int c = cut[size_t(t - a)];
+    if (c == 1) s1 = t - 1;
+    if (c < 0) upper = false;
+    if (c != 0) break;
+    up = t;
+  }
+  if (lower && upper) {
+    const Window win = windowOf(n, s0, s1, false, false);
+    return {win.lo, win.hi};
+  }
+  // No cut within R frames on either side: the window is n - R .. n + R wherever the shot ends.
+  if (down <= n - R && up >= n + R) return {n - R, n + R};
+  // One border known: the window starts at or after min(n - R, s1 - 2R) and ends at or before max(n + R, s0 + 2R).
+  const int lo = lower ? s0 : (upper ? std::max(a, std::min(n - R, s1 - 2 * R)) : a);
+  const int hi = upper ? s1 : (lower ? std::min(b, std::max(n + R, s0 + 2 * R)) : b);
+  return {lo, hi};
 }
 
 template <typename V>
@@ -290,7 +354,6 @@ Segments Analysis::process(int n, FrameSource& src, const Pin* pin) {
   };
 
   // Shot of n inside the reachable range [a, b]: scene cuts between all its frames.
-  const int R = p_.tradius;
   const auto [a, b] = requestRange(n);
   std::vector<uint8_t> cut(size_t(b - a + 1), 0);  // cut[t - a]: cut between t-1 and t
   {
@@ -321,11 +384,7 @@ Segments Analysis::process(int n, FrameSource& src, const Pin* pin) {
     }
 
   // 2R+1 frames inside the shot, shifted at its borders.
-  Window win;
-  win.ref = n;
-  win.lo = std::max(s0, std::min(n - R, s1 - 2 * R));
-  win.hi = std::min(s1, std::max(n + R, s0 + 2 * R));
-  win.wholeShot = startCut && endCut && win.lo == s0 && win.hi == s1;
+  const Window win = windowOf(n, s0, s1, startCut, endCut);
 
   std::vector<Segments> segs(size_t(win.hi - win.lo + 1));
   std::vector<Affine> motions(size_t(win.hi - win.lo));
@@ -353,6 +412,14 @@ Segments Analysis::process(int n, FrameSource& src, const Pin* pin) {
   Segments out = segs[size_t(n - win.lo)];
   const std::vector<bool> rej = temporalReject(ptrs, motions, f_.width, win, p_, *k_);
   for (size_t i = 0; i < out.size(); i++) out[i].rejected = rej[i];
+  if (p_.consensus > 0) {
+    Consensus c(f_, out, src.planes(n));
+    if (!c.empty()) {
+      for (int t = win.lo; t <= win.hi; t++)
+        if (t != n) c.add(src.planes(t), toReference(motions, win.lo, n, t));
+      c.reject(p_.consensus, out);
+    }
+  }
   return out;
 }
 

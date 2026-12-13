@@ -23,9 +23,10 @@ in Films", IEEE Transactions on Image Processing 23(3), 2014
 The temporal window stays inside the shot (it never crosses a scene cut and is shifted at shot borders), and
 results per frame are cached, so each source frame is analysed once however many windows contain it.
 
-This is an independent implementation written from the paper; it differs from it in two places: a noise-aware pixel
-threshold (`kappa`), and a temporal window of ±`tradius` frames around each frame instead of one pass over the whole
-sequence, so the filter works with seeking and chunked encoding.
+This is an independent implementation written from the paper; it differs from it in these places: a noise-aware pixel
+threshold (`kappa`), an optional test for detections that never change (`consensus`), and a temporal window of
+±`tradius` frames around each frame instead of one pass over the whole sequence, so the filter works with seeking
+and chunked encoding.
 
 One plugin binary serves both AviSynth+ and VapourSynth on Windows, Linux and macOS.
 
@@ -78,6 +79,7 @@ print(p['ScratchCount'], p.get('ScratchSegments'))
 | `maskpad` | int | 1 | mask: pixels added on both sides of the estimated scratch width |
 | `maskmode` | int | 0 | mask: 0 = band of the estimated scratch width; 1 = only the scratch pixels inside a band around each scratch (block-wise threshold against a Gaussian-weighted local mean, after Liu, Liu, Yan, Heritage Science 12:5, 2024) |
 | `maskthr` | float | 5 | `maskmode=1`: a pixel belongs to the scratch if it is darker (light scratches: brighter) than the local block mean by more than this (8-bit grey levels) |
+| `consensus` | float | 0 | temporal, optional: rejects a detection that is there in every frame of the window. A scratch flickers: somewhere in the window the picture at its place, followed with the scene, is less bright (dark scratches: less dark). A detection is rejected if this difference never reaches `consensus` × its own contrast against its surroundings. This also removes thin vertical objects in shots without motion, which the motion test cannot; it costs time (every frame of the window is read) and removes scratches that stay unchanged through the whole window. 0 = off; 0.5 is a careful value |
 | `opt` | int | -1 | instruction set: -1 = best available, 0 = C, 1 = SSE2, 2 = SSE4.1, 3 = AVX, 4 = AVX2, 5 = NEON (arm64); all give the same results |
 
 ## Frame properties

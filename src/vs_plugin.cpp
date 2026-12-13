@@ -202,7 +202,7 @@ VS_EXTERNAL_API(void) VapourSynthPluginInit2(VSPlugin* plugin, const VSPLUGINAPI
   vspapi->registerFunction("ScratchDetect",
                            "clip:vnode;mode:int:opt;tradius:int:opt;eps:float:opt;smed:float:opt;savg:float:opt;"
                            "kappa:float:opt;box:int:opt;maxangle:float:opt;minlen:float:opt;exclusion:int:opt;"
-                           "mthresh:float:opt;tmaxangle:float:opt;scenecut:int:opt;ecr:float:opt;maskpad:int:opt;maskmode:int:opt;maskthr:float:opt;"
+                           "mthresh:float:opt;tmaxangle:float:opt;scenecut:int:opt;ecr:float:opt;maskpad:int:opt;maskmode:int:opt;maskthr:float:opt;consensus:float:opt;"
                            "opt:int:opt;",
                            "clip:vnode;", create, nullptr, plugin);
 }

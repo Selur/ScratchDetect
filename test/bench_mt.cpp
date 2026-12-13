@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Whole analysis (spatial + temporal) over 8-bit grey frames held in memory, with N threads taking frames in order
-// (like a host prefetching N frames): bench_mt <grey8.raw> <w> <h> <threads> [tradius]
+// (like a host prefetching N frames): bench_mt <grey8.raw> <w> <h> <threads> [tradius] [opt] [consensus]
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -45,6 +45,7 @@ int main(int argc, char** argv) {
   Params p;
   p.tradius = argc > 5 ? std::atoi(argv[5]) : 25;
   p.opt = argc > 6 ? std::atoi(argv[6]) : -1;
+  if (argc > 7) p.consensus = std::atof(argv[7]);
   std::FILE* fp = std::fopen(argv[1], "rb");
   if (!fp) return 2;
   std::vector<std::vector<uint8_t>> frames;
@@ -75,7 +76,7 @@ int main(int argc, char** argv) {
   // Thread time per frame of each phase: a phase that grows with the thread count is limited by shared resources.
   static const char* const names[kProfCount] = {"gauss",  "criteria", "kappa",  "density", "hough",   "lines",
                                                 "exclusion", "width", "pyramid", "irls", "ecr",    "temporal",
-                                                "gather", "maximal",  "wait",   "compute"};
+                                                "gather", "maximal",  "wait",   "compute", "consensus"};
   std::printf("  per frame:");
   for (int i = 0; i < kProfCount; i++)
     if (i != kProfWait && i != kProfCompute && profSlot(i) > 0)

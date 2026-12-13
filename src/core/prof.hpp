@@ -26,6 +26,7 @@ enum ProfPhase {
   kProfMaximal,
   kProfWait,
   kProfCompute,
+  kProfConsensus,
   kProfCount
 };
 

@@ -19,6 +19,7 @@
 #include "core/kernels.hpp"
 #include "core/motion.hpp"
 #include "core/scenecut.hpp"
+#include "core/temporal.hpp"
 #include "params.hpp"
 
 namespace sd {
@@ -104,6 +105,12 @@ class Analysis {
   // Cut between t-1 and t; chained to the following pairs up to last like motionOf (edge maps once per frame).
   std::optional<bool> cutBefore(int t, FrameSource& src, Greys& local, const Pin* pin, bool wait, int last);
   void chainCuts(int u, int last, EdgeMaps& prev, FrameSource& src, Greys& local, const Pin* pin);
+
+  // Window of frame n in a shot s0..s1 (2R+1 frames inside the shot, shifted at its borders).
+  Window windowOf(int n, int s0, int s1, bool startCut, bool endCut) const;
+  // Frames the window of n can cover, from the cuts known so far inside a..b (cut[t - a]: cut between t-1 and t,
+  // -1 = not known): the window itself where they settle it.
+  std::pair<int, int> reach(int n, int a, int b, const std::vector<int8_t>& cut) const;
 
   // Adds the entry of a result being computed; the oldest entries beyond capacity_ are dropped. Under mutex_.
   template <typename V>

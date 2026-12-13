@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 namespace sd {
@@ -41,7 +42,12 @@ struct Segment {
   float width = 1;   // estimated scratch width in pixels
   bool rejected = false;  // rejected by the temporal step
   double cx = 0, cy = 0;  // mean position of the segment's pixels (temporal step)
+  // Column of the segment in every row from y0 to y1, kNoPixel where the row is not part of it (given to another
+  // segment by the exclusion). Only kept for the consensus test; shared by the copies of the segment.
+  std::shared_ptr<const std::vector<uint16_t>> px;
 };
+
+constexpr uint16_t kNoPixel = 0xFFFF;
 
 using Segments = std::vector<Segment>;
 

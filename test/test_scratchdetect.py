@@ -100,7 +100,8 @@ def test_invalid():
     src = synthetic(vs.YUV420P8)
     bad = [dict(mode=3), dict(tradius=-1), dict(eps=20.0), dict(smed=0.0), dict(kappa=-1.0), dict(box=1),
            dict(maxangle=50.0), dict(minlen=0.0), dict(exclusion=-1), dict(mthresh=0.0), dict(scenecut=-2),
-           dict(ecr=0.0), dict(maskpad=-1), dict(maskmode=2), dict(maskthr=300.0), dict(opt=6)]
+           dict(ecr=0.0), dict(maskpad=-1), dict(maskmode=2), dict(maskthr=300.0), dict(consensus=-1.0),
+           dict(opt=6)]
     for kw in bad:
         try:
             core.scratchdetect.ScratchDetect(src, **kw)
@@ -190,9 +191,9 @@ def test_request_order():
     check(forward == backward, 'same segments for any request order')
 
 
-def scene(frames, pan, seed, pole=None, scratch=None, width=320, height=240):
+def scene(frames, pan, seed, pole=None, scratch=None, width=320, height=240, blink=0):
     """Gray8 scene panning left by `pan` px per frame; pole: dark line at scene x (moves with the scene);
-    scratch: dark line at a fixed frame x (on the film)."""
+    scratch: dark line at a fixed frame x (on the film), with blink absent in every blink-th frame."""
     clip = core.std.BlankClip(width=width, height=height, format=vs.GRAY8, length=frames)
 
     def fill(n, f):
@@ -204,7 +205,7 @@ def scene(frames, pan, seed, pole=None, scratch=None, width=320, height=240):
         if pole is not None:
             x = int(round(pole - pan * n))
             base[:, x:x + 2] -= 0.08
-        if scratch is not None:
+        if scratch is not None and not (blink and n % blink == 0):
             base[:, scratch:scratch + 2] -= 0.08
         np.asarray(out[0])[...] = np.round(np.clip(base, 0, 1) * 255).astype(np.uint8)
         return out
@@ -248,6 +249,40 @@ def test_temporal():
     check([(segments(f), f.props['ScratchRejected']) for f in sd.frames()] == ref, 'temporal: same result threaded')
 
 
+def test_consensus():
+    # Static shot: the pole is there in every frame, the scratch is absent in every third. Motion cannot tell them
+    # apart; the consensus test rejects the pole only. Read from the source planes: every kind of format.
+    grey = scene(40, 0, 3, pole=230, scratch=96, blink=3)
+    results = []
+    rgb = core.std.ShufflePlanes([grey, grey, grey], [0, 0, 0], vs.RGB)
+    sources = ((grey, 'Gray8'), (core.resize.Point(grey, format=vs.YUV420P16), 'YUV420P16'), (rgb, 'RGB24'),
+               (core.resize.Point(rgb, format=vs.RGBS), 'RGBS'))
+    for src, name in sources:
+        off = core.scratchdetect.ScratchDetect(src, mode=2, tradius=12)
+        on = core.scratchdetect.ScratchDetect(src, mode=2, tradius=12, consensus=0.5)
+        for n in (1, 10, 20, 38):
+            with off.get_frame(n) as f, on.get_frame(n) as g:
+                before, kept = segments(f), segments(g)
+                check(near(before, 230.5) and near(before, 96.5), f'{name} frame {n}: both kept without the test')
+                check(near(kept, 96.5), f'{name} frame {n}: flickering scratch kept')
+                check(not near(kept, 230.5), f'{name} frame {n}: permanent pole rejected')
+                check(g.props['ScratchRejected'] + len(kept) == len(before), f'{name} frame {n}: kept + rejected')
+        results.append([(segments(f), f.props['ScratchRejected']) for f in on.frames()])
+    check(results[1] == results[0], 'consensus: 16 bit YUV as 8 bit grey')
+    # Without a window there is nothing to compare with.
+    with core.scratchdetect.ScratchDetect(grey, mode=2, tradius=0, consensus=0.5).get_frame(10) as f:
+        check(near(segments(f), 230.5), 'consensus without a temporal window: no effect')
+    # Same results for any request order (the frames a request reads depend on what is cached).
+    on = core.scratchdetect.ScratchDetect(grey, mode=2, tradius=12, consensus=0.5)
+    order = np.random.default_rng(7).permutation(40).tolist()
+    res = {n: (segments(on.get_frame(n)), on.get_frame(n).props['ScratchRejected']) for n in order}
+    check([res[n] for n in range(40)] == results[0], 'consensus: same result in random order')
+    # A panning scene: the scratch, always there, is kept as before.
+    src = scene(60, 1, 3, pole=230, scratch=96)
+    with core.scratchdetect.ScratchDetect(src, mode=2, tradius=25, consensus=0.5).get_frame(30) as f:
+        check(near(segments(f), 96.5), 'consensus: a permanent scratch over a moving scene kept')
+
+
 def test_scene_cuts():
     # Short static shot with a pole between two cuts (frame properties): the pole does not move, so only the scene
     # cut rule can reject it.
@@ -277,7 +312,7 @@ def test_instruction_sets():
     # Every instruction set this CPU runs gives the same properties as the C kernels (opt=0), with the temporal step.
     src = scene(40, 1, 3, pole=230, scratch=96)
     def props(opt):
-        sd = core.scratchdetect.ScratchDetect(src, mode=2, tradius=12, opt=opt)
+        sd = core.scratchdetect.ScratchDetect(src, mode=2, tradius=12, consensus=0.5, opt=opt)
         return [(segments(f), f.props['ScratchRejected'], f.props['ScratchCoverage']) for f in sd.frames()]
     ref = props(0)
     tested = 0
@@ -299,6 +334,7 @@ test_detection()
 test_mask_and_mark()
 test_request_order()
 test_temporal()
+test_consensus()
 test_scene_cuts()
 test_instruction_sets()
 print('failures:', failures)
