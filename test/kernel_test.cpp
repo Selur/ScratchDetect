@@ -142,6 +142,46 @@ void run(const KernelTable& c, const KernelTable& k, const char* isa) {
       }
       same(o0, o1, isa, "densityRow vs four means", round);
     }
+    {  // irlsSample: a row of grid points warped inside an image; irlsSums of its results
+      const int w = 40 + r.below(200), h = 12 + r.below(40), step = 1 + r.below(3);
+      const std::vector<double> img = values(r, size_t(w) * size_t(h), kind), i1 = values(r, size_t(w), kind);
+      const int xa = 4 + r.below(4), np = (w - 8 - xa) / step, y = 4 + r.below(h - 8);
+      // shifts below 2 pixels and small linear terms: every point stays more than a pixel inside
+      const double th[6] = {(r.uniform() - 0.5) * 3, (r.uniform() - 0.5) * 0.01, (r.uniform() - 0.5) * 0.01,
+                            (r.uniform() - 0.5) * 3, (r.uniform() - 0.5) * 0.01, (r.uniform() - 0.5) * 0.01};
+      const double beta = r.uniform() - 0.5;
+      const size_t m = static_cast<size_t>(np);
+      std::vector<double> ix1(m), iy1(m), r1(m), ix2(m), iy2(m), r2(m);
+      c.irlsSample(img.data(), w, i1.data(), xa, step, np, y, th, beta, ix1.data(), iy1.data(), r1.data());
+      k.irlsSample(img.data(), w, i1.data(), xa, step, np, y, th, beta, ix2.data(), iy2.data(), r2.data());
+      same(ix1, ix2, isa, "irlsSample ix", round);
+      same(iy1, iy2, isa, "irlsSample iy", round);
+      same(r1, r2, isa, "irlsSample r", round);
+      std::vector<uint8_t> inside(m);
+      for (uint8_t& v : inside) v = uint8_t(r.below(8) != 0);
+      double cut = 0.0;  // cut-off inside the range of the residuals: some points beyond it
+      for (double v : r1) cut = std::max(cut, v < 0 ? -v : v);
+      cut = cut * (0.3 + 0.6 * r.uniform()) + 1e-3;
+      std::vector<double> a0(56), a1(56), a2(56);
+      for (size_t i = 0; i < 56; i++) a0[i] = a1[i] = a2[i] = r.uniform();
+      c.irlsSums(ix1.data(), iy1.data(), r1.data(), inside.data(), xa, step, np, y, cut, a1.data());
+      k.irlsSums(ix1.data(), iy1.data(), r1.data(), inside.data(), xa, step, np, y, cut, a2.data());
+      same(a1, a2, isa, "irlsSums", round);
+      // the C kernel against the plain sums, point by point with the points without weight skipped
+      for (int j = 0; j < np; j++) {
+        const double res = r1[size_t(j)];
+        if (!inside[size_t(j)] || !((res < 0 ? -res : res) < cut)) continue;
+        const int x = xa + j * step;
+        const double t = res / cut, wq = (1 - t * t) * (1 - t * t);
+        const double gx = ix1[size_t(j)], gy = iy1[size_t(j)];
+        const double J[8] = {gx, gx * x, gx * y, gy, gy * x, gy * y, 1.0, res};
+        for (int i = 0; i < 7; i++) {
+          const double wj = J[i] * wq;
+          for (int q = 0; q < 8; q++) a0[size_t(i * 8 + q)] += wj * J[q];
+        }
+      }
+      same(a0, a1, isa, "irlsSums vs plain sums", round);
+    }
     {  // scan: a line over a w x h image, with tie rows
       const int w = 8 + r.below(64), h = 8 + r.below(300);
       std::vector<int> offs(static_cast<size_t>(h));

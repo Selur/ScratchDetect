@@ -27,6 +27,9 @@ enum ProfPhase {
   kProfWait,
   kProfCompute,
   kProfConsensus,
+  kProfIrlsSample,
+  kProfIrlsMedian,
+  kProfIrlsSums,
   kProfCount
 };
 
@@ -60,9 +63,13 @@ struct ProfLap {
 #define SD_LAP_START ::sd::ProfLap sd_prof_lap
 #define SD_LAP(phase) sd_prof_lap.lap(::sd::phase)
 #define SD_LAP_RESET sd_prof_lap = ::sd::ProfLap()
+#define SD_LAP_START2 ::sd::ProfLap sd_prof_lap2
+#define SD_LAP2(phase) sd_prof_lap2.lap(::sd::phase)
 #else
 #define SD_PROF(phase)
 #define SD_LAP_START
 #define SD_LAP(phase)
 #define SD_LAP_RESET
+#define SD_LAP_START2
+#define SD_LAP2(phase)
 #endif

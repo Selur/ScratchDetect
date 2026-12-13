@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 
 #include "core/buffers.hpp"
 #include "core/prof.hpp"
@@ -208,7 +209,7 @@ Affine estimateMotion(const std::vector<double>& f1, const std::vector<double>& 
   return estimateMotion(motionPyramid(f1, w, h, kt), motionPyramid(f2, w, h, kt), kt);
 }
 
-Affine estimateMotion(const MotionPyramid& p1, const MotionPyramid& p2, const KernelTable&) {
+Affine estimateMotion(const MotionPyramid& p1, const MotionPyramid& p2, const KernelTable& kt) {
   constexpr double kMaxPoints = 65536.0;
   const int iters = 8;
   const double margin = 0.05;
@@ -237,37 +238,60 @@ Affine estimateMotion(const MotionPyramid& p1, const MotionPyramid& p2, const Ke
     iy.resize(n);
     inside.resize(n);
     for (int it = 0; it < iters; it++) {
+      SD_LAP_START2;
       size_t q = 0;
-      rin.clear();
-      for (int y = my; y < lh - my; y += step)
+      rin.resize(n);
+      size_t nin = 0;
+      // Warped position of grid point (x, y).
+      auto warpX = [&](int x, int y) { return x + (theta[0] + theta[1] * x + theta[2] * y); };
+      auto warpY = [&](int x, int y) { return y + (theta[3] + theta[4] * x + theta[5] * y); };
+      for (int y = my; y < lh - my; y += step) {
+        // A row whose two ends are warped well inside the image is inside as a whole (the warp is affine): then no
+        // sample or gradient touches a border, and the same values come from straight arithmetic.
+        const int xl = mx + (nx - 1) * step;
+        auto deep = [&](int x) {
+          const double xw = warpX(x, y), yw = warpY(x, y);
+          return xw >= 1.001 && xw <= lw - 2.001 && yw >= 1.001 && yw <= lh - 2.001;
+        };
+        if (deep(mx) && deep(xl)) {
+          kt.irlsSample(I2.v.data(), lw, &I1.v[size_t(y) * size_t(lw)], mx, step, nx, y, theta, beta, &ix[q], &iy[q],
+                        &r[q]);
+          std::memset(&inside[q], 1, size_t(nx));
+          std::memcpy(&rin[nin], &r[q], size_t(nx) * sizeof(double));
+          nin += size_t(nx);
+          q += size_t(nx);
+          continue;
+        }
         for (int x = mx; x < lw - mx; x += step, q++) {
-          const double u = theta[0] + theta[1] * x + theta[2] * y;
-          const double v = theta[3] + theta[4] * x + theta[5] * y;
-          const double xw = x + u, yw = y + v;
+          const double xw = warpX(x, y), yw = warpY(x, y);
           inside[q] = xw >= 0 && xw <= lw - 1 && yw >= 0 && yw <= lh - 1;
           ix[q] = interpolate(I2.w, I2.h, xw, yw, gx);
           iy[q] = interpolate(I2.w, I2.h, xw, yw, gy);
           r[q] = interpolate(I2.w, I2.h, xw, yw, i2) - I1.at(x, y) + beta;
-          if (inside[q]) rin.push_back(r[q]);
+          if (inside[q]) rin[nin++] = r[q];
         }
+      }
+      rin.resize(nin);
+      SD_LAP2(kProfIrlsSample);
       if (rin.empty()) break;
       const double med = median(rin);
       for (double& v : rin) v = std::fabs(v - med);
       const double s = 1.4826 * median(rin) + 1e-3;
       const double c = 4.685 * s;
-      double H[7][7] = {}, g[7] = {};
+      SD_LAP2(kProfIrlsMedian);
+      // Normal equations: row i of A sums (J[i] w) x (J[0..6], r) over the points in order. Whole rows, so that the
+      // eight sums of a row are one vector; only the lower triangle and the last column are used. A point outside
+      // or beyond the cut-off gets the weight 0 and adds zeros.
+      double A[7 * 8] = {};
       q = 0;
-      for (int y = my; y < lh - my; y += step)
-        for (int x = mx; x < lw - mx; x += step, q++) {
-          if (!inside[q] || !(std::fabs(r[q]) < c)) continue;
-          const double t = r[q] / c, wq = (1 - t * t) * (1 - t * t);
-          const double J[7] = {ix[q], ix[q] * x, ix[q] * y, iy[q], iy[q] * x, iy[q] * y, 1.0};
-          for (int i = 0; i < 7; i++) {
-            const double wj = J[i] * wq;
-            g[i] += wj * r[q];
-            for (int j = 0; j <= i; j++) H[i][j] += wj * J[j];
-          }
-        }
+      for (int y = my; y < lh - my; y += step, q += size_t(nx))
+        kt.irlsSums(&ix[q], &iy[q], &r[q], &inside[q], mx, step, nx, y, c, A);
+      double H[7][7] = {}, g[7] = {};
+      for (int i = 0; i < 7; i++) {
+        g[i] = A[i * 8 + 7];
+        for (int j = 0; j <= i; j++) H[i][j] = A[i * 8 + j];
+      }
+      SD_LAP2(kProfIrlsSums);
       for (int i = 0; i < 7; i++) {
         H[i][i] += 1e-6;
         for (int j = i + 1; j < 7; j++) H[i][j] = H[j][i];

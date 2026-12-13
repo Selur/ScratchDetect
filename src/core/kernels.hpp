@@ -74,6 +74,16 @@ struct KernelTable {
   // [x, x + side); p[x] = min(max(max(max(sUL, sUR) / aUp, max(sDL, sDR) / aDown), lo), hi)
   void (*densityRow)(const int32_t* ua, const int32_t* ub, const int32_t* da, const int32_t* db, double* p, int xa,
                      int xb, int side, double aUp, double aDown, double lo, double hi);
+  // Motion estimate, one grid row y of n points x = xa + j * step that are all warped at least one pixel inside the
+  // w-wide image img: (xw, yw) = (x + ((th[0] + th[1] x) + th[2] y), y + ((th[3] + th[4] x) + th[5] y)); bilinear
+  // samples there of the image (r[j] = (sample - i1[x]) + beta) and of its central-difference gradients (ix, iy).
+  void (*irlsSample)(const double* img, int w, const double* i1, int xa, int step, int n, int y, const double* th,
+                     double beta, double* ix, double* iy, double* r);
+  // Normal equations of the same row: a[i * 8 + k] += (J[i] wq) * J[k] for i < 7, k < 8, over the points in order,
+  // with J = (ix, ix x, ix y, iy, iy x, iy y, 1, r) and the Tukey weight wq = (1 - (r/c)^2)^2, of the points with
+  // inside[j] and |r| < c.
+  void (*irlsSums)(const double* ix, const double* iy, const double* r, const uint8_t* inside, int xa, int step,
+                   int n, int y, double c, double* a);
 };
 
 const KernelTable& kernelsC();

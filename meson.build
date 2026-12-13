@@ -122,6 +122,8 @@ if not get_option('python_package')
   executable('bench_mt', ['test/bench_mt.cpp'] + core,
     include_directories : incs, link_with : kernel_libs, cpp_args : ['-DSD_PROFILE'], install : false)
   executable('dump', ['test/dump.cpp'] + core, include_directories : incs, link_with : kernel_libs, install : false)
+  executable('motion_dump', ['test/motion_dump.cpp'] + core,
+    include_directories : incs, link_with : kernel_libs, install : false)
   executable('ecr_dump', ['test/ecr_dump.cpp'] + core,
     include_directories : incs, link_with : kernel_libs, install : false)
 endif
