@@ -26,10 +26,15 @@ constexpr double kPi = 3.14159265358979323846;
 // Runs of detected pixels on one line (LineRuns with its storage).
 struct LineScan {
   std::vector<Mark> starts, ends;
+  std::vector<uint8_t> labels;
+  std::vector<double> probs;
   LineRuns runs{};
-  explicit LineScan(int h) : starts(size_t(h) / 2 + 1), ends(size_t(h) / 2 + 1) {
+  explicit LineScan(int h)
+      : starts(size_t(h) / 2 + 1), ends(size_t(h) / 2 + 1), labels(size_t(h) + 8), probs(size_t(h) + 1) {
     runs.starts = starts.data();
     runs.ends = ends.data();
+    runs.labels = labels.data();
+    runs.probs = probs.data();
   }
 };
 
@@ -262,7 +267,9 @@ std::vector<LineSegment> group(const Grid& g, const GroupingParams& gp, const Ke
 
   std::vector<LineSegment> segs;
   std::vector<Candidate> cand, kept;
-  LineScan scans[4] = {LineScan(g.h), LineScan(g.h), LineScan(g.h), LineScan(g.h)};
+  constexpr size_t kBatch = 4;  // lines scanned together: their running sums overlap
+  std::vector<LineScan> scans;
+  for (size_t j = 0; j < kBatch; j++) scans.emplace_back(g.h);
   SD_LAP(kProfLines);
   // Lines to analyse, in the order of the search (angle, then position).
   std::vector<std::pair<int, int>> todo;
@@ -298,22 +305,16 @@ std::vector<LineSegment> group(const Grid& g, const GroupingParams& gp, const Ke
     Candidate c;
   };
   std::vector<Found> found;
-  // Scanned four at a time (independent running sums overlap).
-  for (size_t q0 = 0; q0 < order.size(); q0 += 4) {
-    const size_t nb = std::min<size_t>(4, order.size() - q0);
-    if (nb == 4) {
-      LineRef refs[4];
-      LineRuns runs[4];
-      for (size_t j = 0; j < 4; j++) {
-        refs[j] = lines.ref(todo[order[q0 + j]].first, todo[order[q0 + j]].second, g);
-        runs[j] = scans[j].runs;
-      }
-      k.scan4(refs, runs);
-      for (size_t j = 0; j < 4; j++) scans[j].runs = runs[j];
-    } else {
-      for (size_t j = 0; j < nb; j++)
-        k.scan(lines.ref(todo[order[q0 + j]].first, todo[order[q0 + j]].second, g), scans[j].runs);
+  for (size_t q0 = 0; q0 < order.size(); q0 += kBatch) {
+    const size_t nb = std::min(kBatch, order.size() - q0);
+    LineRef refs[kBatch];
+    LineRuns runs[kBatch];
+    for (size_t j = 0; j < nb; j++) {
+      refs[j] = lines.ref(todo[order[q0 + j]].first, todo[order[q0 + j]].second, g);
+      runs[j] = scans[j].runs;
     }
+    k.scanLines(refs, runs, int(nb));
+    for (size_t j = 0; j < nb; j++) scans[j].runs = runs[j];
     SD_LAP(kProfGather);
     for (size_t j = 0; j < nb; j++) {
       const LineRuns& ls = scans[j].runs;

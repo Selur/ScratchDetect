@@ -207,40 +207,46 @@ void run(const KernelTable& c, const KernelTable& k, const char* isa) {
         failures++;
         std::printf("FAIL %s scan (round %d)\n", isa, round);
       }
-      // scan4: four lines with their own offsets, ties, base and slope over the same image, against C scan
-      LineRef lines[4];
-      std::vector<int> offs4[4];
-      std::vector<uint8_t> ties4[4];
-      std::vector<Mark> m1[4][2], m4[4][2];
-      LineRuns r1[4], r4[4];
-      for (int j = 0; j < 4; j++) {
+      // scanLines: lines with their own offsets, ties, base and slope over the same image, against C scan; 1 to 9
+      // lines (groups of four and a rest), some of them partly or wholly outside the image
+      const int nl = 1 + r.below(9);
+      std::vector<LineRef> lines(static_cast<size_t>(nl));
+      std::vector<std::vector<int>> offsN(static_cast<size_t>(nl));
+      std::vector<std::vector<uint8_t>> tiesN(static_cast<size_t>(nl)), lab(static_cast<size_t>(nl));
+      std::vector<std::vector<double>> prob(static_cast<size_t>(nl));
+      std::vector<std::vector<Mark>> m1(size_t(nl) * 2), mN(size_t(nl) * 2);
+      std::vector<LineRuns> r1(static_cast<size_t>(nl)), rN(static_cast<size_t>(nl));
+      for (size_t j = 0; j < size_t(nl); j++) {
         const double sl = (r.uniform() - 0.5) * 0.35;
-        offs4[j].resize(size_t(h));
-        ties4[j].resize(size_t(h));
+        const bool anyTie = r.below(3) == 0;
+        offsN[j].resize(size_t(h));
+        tiesN[j].resize(size_t(h));
         for (int y = 0; y < h; y++) {
-          offs4[j][size_t(y)] = int(sl * (y - yc) + (sl * (y - yc) >= 0 ? 0.5 : -0.5));
-          ties4[j][size_t(y)] = r.below(10) == 0;
+          offsN[j][size_t(y)] = int(sl * (y - yc) + (sl * (y - yc) >= 0 ? 0.5 : -0.5));
+          tiesN[j][size_t(y)] = anyTie && r.below(10) == 0;
         }
-        lines[j] = {offs4[j].data(), ties4[j].data(), r.below(w + 10) - 5, w, h, sl, yc, bT.data(), pT.data()};
-        for (int e = 0; e < 2; e++) {
-          m1[j][e].assign(size_t(h) / 2 + 1, Mark{-1, -1, -1.0});
-          m4[j][e].assign(size_t(h) / 2 + 1, Mark{-2, -2, -2.0});
+        lines[j] = {offsN[j].data(), tiesN[j].data(), r.below(w + 60) - 30, w, h, sl, yc, bT.data(), pT.data()};
+        for (size_t e = 0; e < 2; e++) {
+          m1[2 * j + e].assign(size_t(h) / 2 + 1, Mark{-1, -1, -1.0});
+          mN[2 * j + e].assign(size_t(h) / 2 + 1, Mark{-2, -2, -2.0});
         }
-        r1[j] = {m1[j][0].data(), m1[j][1].data(), 0, 0, 0, 0, 0, 0};
-        r4[j] = {m4[j][0].data(), m4[j][1].data(), 0, 0, 0, 0, 0, 0};
+        lab[j].resize(size_t(h) + 8);
+        prob[j].resize(size_t(h) + 1);
+        r1[j] = {m1[2 * j].data(), m1[2 * j + 1].data(), 0, 0, 0, 0, 0, 0, nullptr, nullptr};
+        rN[j] = {mN[2 * j].data(), mN[2 * j + 1].data(), 0, 0, 0, 0, 0, 0, lab[j].data(), prob[j].data()};
         c.scan(lines[j], r1[j]);
       }
-      k.scan4(lines, r4);
-      for (int j = 0; j < 4; j++) {
-        const LineRuns &a1 = r1[j], &a4 = r4[j];
-        const bool ok4 = a1.nstarts == a4.nstarts && a1.nends == a4.nends && a1.n == a4.n && a1.y0 == a4.y0 &&
-                         std::memcmp(&a1.pmin, &a4.pmin, sizeof(double)) == 0 &&
-                         std::memcmp(&a1.pmax, &a4.pmax, sizeof(double)) == 0 &&
-                         std::memcmp(a1.starts, a4.starts, sizeof(Mark) * size_t(a1.nstarts)) == 0 &&
-                         std::memcmp(a1.ends, a4.ends, sizeof(Mark) * size_t(a1.nends)) == 0;
-        if (!ok4) {
+      k.scanLines(lines.data(), rN.data(), nl);
+      for (size_t j = 0; j < size_t(nl); j++) {
+        const LineRuns &a1 = r1[j], &aN = rN[j];
+        const bool okN = a1.nstarts == aN.nstarts && a1.nends == aN.nends && a1.n == aN.n && a1.y0 == aN.y0 &&
+                         std::memcmp(&a1.pmin, &aN.pmin, sizeof(double)) == 0 &&
+                         std::memcmp(&a1.pmax, &aN.pmax, sizeof(double)) == 0 &&
+                         std::memcmp(a1.starts, aN.starts, sizeof(Mark) * size_t(a1.nstarts)) == 0 &&
+                         std::memcmp(a1.ends, aN.ends, sizeof(Mark) * size_t(a1.nends)) == 0;
+        if (!okN) {
           failures++;
-          std::printf("FAIL %s scan4 line %d (round %d)\n", isa, j, round);
+          std::printf("FAIL %s scanLines line %d of %d (round %d)\n", isa, int(j), nl, round);
         }
       }
     }

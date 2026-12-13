@@ -42,6 +42,9 @@ struct LineRuns {
   int nstarts, nends;
   int n, y0;  // pixels inside the image, first row inside (-1: none)
   double pmin, pmax;
+  // Work storage of scanLines: the line's labels (h + 8 bytes) and probabilities (h + 1 values).
+  uint8_t* labels;
+  double* probs;
 };
 
 struct KernelTable {
@@ -56,8 +59,8 @@ struct KernelTable {
   void (*addRow)(int* acc, const uint8_t* row, int n);
   // one pass along a line, see LineRuns
   void (*scan)(const LineRef& line, LineRuns& out);
-  // scan of four lines of the same image (same h) at once; out[j] as scan(lines[j], out[j])
-  void (*scan4)(const LineRef* lines, LineRuns* out);
+  // scan of n lines of the same image; out[j] as scan(lines[j], out[j]), using out[j].labels and out[j].probs
+  void (*scanLines)(const LineRef* lines, LineRuns* out, int n);
   // Sobel magnitude^2 >= t2 for x in [xa, xb) of the row between r0 and r2
   void (*sobel)(const double* r0, const double* r1, const double* r2, uint8_t* o, int xa, int xb, double t2);
   // o[j] = sum_i k[i] * r[j * step + i - 2], j in [ja, jb)   (5 taps, left to right)

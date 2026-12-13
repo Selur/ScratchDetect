@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 #include "core/kernels.hpp"
 
@@ -73,84 +74,129 @@ void scan(const LineRef& l, LineRuns& out) {
   out.pmax = pmax;
 }
 
-// State of one line in scan4: the same steps as scan, kept in locals so that four lines can be interleaved.
-struct ScanState {
-  const int* offs;
-  const uint8_t* ties;
-  const uint8_t* b;
-  const double* p;
-  Mark* starts;
-  Mark* ends;
-  int base, w, h;
-  double slope, yc;
-  double pmin, pmax, cp;
-  int ck, prev, n, nstarts, nends, y0;
-};
-
-inline ScanState scanStart(const LineRef& l, const LineRuns& out) {
-  ScanState s;
-  s.offs = l.offs;
-  s.ties = l.ties;
-  s.b = l.b;
-  s.p = l.p;
-  s.starts = out.starts;
-  s.ends = out.ends;
-  s.base = l.base;
-  s.w = l.w;
-  s.h = l.h;
-  s.slope = l.slope;
-  s.yc = l.yc;
-  s.pmin = 1.0;
-  s.pmax = 0.0;
-  s.cp = 0.0;
-  s.ck = s.prev = s.n = s.nstarts = s.nends = 0;
-  s.y0 = -1;
-  return s;
+// Column of a line in row y (may be outside the image).
+inline int lineColumn(const LineRef& l, int y) {
+  return l.ties[y] ? int(std::nearbyint(double(l.base) + l.slope * (double(y) - l.yc))) : l.base + l.offs[y];
 }
 
-inline void scanRow(ScanState& s, int y) {
-  const int x = s.ties[y] ? int(std::nearbyint(double(s.base) + s.slope * (double(y) - s.yc))) : s.base + s.offs[y];
-  if (unsigned(x) >= unsigned(s.w)) return;
-  if (s.y0 < 0) s.y0 = y;
-  const size_t o = size_t(y) * size_t(s.w) + size_t(x);
-  const int bv = s.b[o];
-  const double pv = s.p[o];
-  if (bv && !s.prev) s.starts[s.nstarts++] = {s.n, s.ck, s.cp};
-  if (!bv && s.prev) s.ends[s.nends++] = {s.n - 1, s.ck, s.cp};
-  s.ck += bv;
-  s.cp += pv;
-  s.pmin = kmin(s.pmin, pv);
-  s.pmax = kmax(s.pmax, pv);
-  s.prev = bv;
-  s.n++;
-}
-
-inline void scanEnd(ScanState& s, LineRuns& out) {
-  if (s.prev) s.ends[s.nends++] = {s.n - 1, s.ck, s.cp};
-  out.nstarts = s.nstarts;
-  out.nends = s.nends;
-  out.n = s.n;
-  out.y0 = s.y0;
-  out.pmin = s.pmin;
-  out.pmax = s.pmax;
-}
-
-// Four lines of one image at once: each line's running sums are serial (the time of scan is the latency of one
-// addition per row), but the four are independent, so they overlap. Same results as scan on each line.
-void scan4(const LineRef* l, LineRuns* out) {
-  ScanState s0 = scanStart(l[0], out[0]), s1 = scanStart(l[1], out[1]), s2 = scanStart(l[2], out[2]),
-            s3 = scanStart(l[3], out[3]);
-  const int h = l[0].h;
-  for (int y = 0; y < h; y++) {
-    scanRow(s0, y);
-    scanRow(s1, y);
-    scanRow(s2, y);
-    scanRow(s3, y);
+// First pass of scanLines: the labels and probabilities of the line's rows inside the image, in row order, and the
+// smallest and largest probability. The rows inside are contiguous (the column is monotonic in the row).
+inline void lineGather(const LineRef& l, LineRuns& out) {
+  int ya = 0, yb = l.h;
+  while (ya < yb && unsigned(lineColumn(l, ya)) >= unsigned(l.w)) ya++;
+  while (yb > ya && unsigned(lineColumn(l, yb - 1)) >= unsigned(l.w)) yb--;
+  const int n = yb - ya;
+  out.n = n;
+  out.y0 = n ? ya : -1;
+  uint8_t* bb = out.labels;
+  double* pp = out.probs;
+  bool tie = false;
+  for (int y = ya; y < yb; y++) tie |= l.ties[y] != 0;
+  if (tie) {
+    for (int i = 0; i < n; i++) {
+      const size_t o = size_t(ya + i) * size_t(l.w) + size_t(lineColumn(l, ya + i));
+      bb[i] = l.b[o];
+      pp[i] = l.p[o];
+    }
+  } else {
+    const uint8_t* b = l.b + ptrdiff_t(ya) * l.w + l.base;
+    const double* p = l.p + ptrdiff_t(ya) * l.w + l.base;
+    const int* offs = l.offs + ya;
+    const ptrdiff_t w = l.w;
+    for (int i = 0; i < n; i++) {
+      const ptrdiff_t o = i * w + offs[i];
+      bb[i] = b[o];
+      pp[i] = p[o];
+    }
   }
-  scanEnd(s0, out[0]);
-  scanEnd(s1, out[1]);
-  scanEnd(s2, out[2]);
-  scanEnd(s3, out[3]);
+  // Minimum and maximum do not depend on the order: four at a time.
+  double mn[4] = {1.0, 1.0, 1.0, 1.0}, mx[4] = {0.0, 0.0, 0.0, 0.0};
+  int i = 0;
+  for (; i + 4 <= n; i += 4)
+    for (int k = 0; k < 4; k++) {
+      mn[k] = kmin(mn[k], pp[i + k]);
+      mx[k] = kmax(mx[k], pp[i + k]);
+    }
+  for (; i < n; i++) {
+    mn[0] = kmin(mn[0], pp[i]);
+    mx[0] = kmax(mx[0], pp[i]);
+  }
+  out.pmin = kmin(kmin(mn[0], mn[1]), kmin(mn[2], mn[3]));
+  out.pmax = kmax(kmax(mx[0], mx[1]), kmax(mx[2], mx[3]));
+}
+
+// Second pass: p[i] becomes the sum of the probabilities before i, added in row order (p[n]: all of them).
+inline void linePrefix(double* p, int from, int n, double s) {
+  for (int i = from; i < n; i++) {
+    const double t = p[i];
+    p[i] = s;
+    s += t;
+  }
+  p[n] = s;
+}
+
+// Third pass: the runs of detected pixels with the sums before and after them. Stretches without a detected pixel
+// are skipped eight rows at a time.
+inline void lineMarks(LineRuns& out) {
+  const uint8_t* bb = out.labels;
+  const double* cp = out.probs;
+  const int n = out.n;
+  int ns = 0, ne = 0, ck = 0, prev = 0, i = 0;
+  while (i < n) {
+    if (!prev && i + 8 <= n) {
+      uint64_t word;
+      std::memcpy(&word, bb + i, 8);
+      if (word == 0) {
+        i += 8;
+        continue;
+      }
+    }
+    const int bv = bb[i];
+    if (bv && !prev) out.starts[ns++] = {i, ck, cp[i]};
+    if (!bv && prev) out.ends[ne++] = {i - 1, ck, cp[i]};
+    ck += bv;
+    prev = bv;
+    i++;
+  }
+  if (prev) out.ends[ne++] = {n - 1, ck, cp[n]};
+  out.nstarts = ns;
+  out.nends = ne;
+}
+
+// The same results as scan for every line, in three passes per line instead of one loop that carries every sum from
+// row to row: the sum of the probabilities must be added in row order, so one line is as slow as the latency of an
+// addition per row, but four lines' sums are independent and overlap.
+void scanLines(const LineRef* l, LineRuns* out, int n) {
+  for (int j0 = 0; j0 < n; j0 += 4) {
+    const int m = n - j0 < 4 ? n - j0 : 4;
+    for (int j = 0; j < m; j++) lineGather(l[j0 + j], out[j0 + j]);
+    if (m == 4) {
+      double *p0 = out[j0].probs, *p1 = out[j0 + 1].probs, *p2 = out[j0 + 2].probs, *p3 = out[j0 + 3].probs;
+      const int n0 = out[j0].n, n1 = out[j0 + 1].n, n2 = out[j0 + 2].n, n3 = out[j0 + 3].n;
+      int common = n0 < n1 ? n0 : n1;
+      common = n2 < common ? n2 : common;
+      common = n3 < common ? n3 : common;
+      double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+      for (int i = 0; i < common; i++) {
+        const double t0 = p0[i], t1 = p1[i], t2 = p2[i], t3 = p3[i];
+        p0[i] = s0;
+        p1[i] = s1;
+        p2[i] = s2;
+        p3[i] = s3;
+        s0 += t0;
+        s1 += t1;
+        s2 += t2;
+        s3 += t3;
+      }
+      linePrefix(p0, common, n0, s0);
+      linePrefix(p1, common, n1, s1);
+      linePrefix(p2, common, n2, s2);
+      linePrefix(p3, common, n3, s3);
+    } else {
+      for (int j = 0; j < m; j++) linePrefix(out[j0 + j].probs, 0, out[j0 + j].n, 0.0);
+    }
+    for (int j = 0; j < m; j++) lineMarks(out[j0 + j]);
+  }
 }
 
 void sobel(const double* r0, const double* r1, const double* r2, uint8_t* o, int xa, int xb, double t2) {
@@ -266,7 +312,7 @@ void irlsSums(const double* ix, const double* iy, const double* r, const uint8_t
 }
 
 const KernelTable& table() {
-  static const KernelTable t = {tap3,  roundRow, criteria, addRow,   scan,       scan4,
+  static const KernelTable t = {tap3,  roundRow, criteria, addRow,   scan,       scanLines,
                                 sobel, tap5h,    tap5v,    kappaRow, densityRow, irlsSample, irlsSums};
   return t;
 }
