@@ -21,7 +21,7 @@ namespace {
 
 const char* const kSignature =
     "c[mode]i[tradius]i[eps]f[smed]f[savg]f[kappa]f[box]i[maxangle]f[minlen]f[exclusion]i[mthresh]f[tmaxangle]f"
-    "[scenecut]i[ecr]f[maskpad]i[maskmode]i[maskthr]f[consensus]f[polarity]i[opt]i";
+    "[scenecut]i[ecr]f[maskpad]i[maskmode]i[maskthr]f[consensus]f[polarity]i[support]i[sradius]i[opt]i";
 
 // Source frames of one request, fetched on first use (frames already analysed are not fetched again).
 class AvsSource : public FrameSource {

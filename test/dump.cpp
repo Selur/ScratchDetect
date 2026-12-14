@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Every result of the analysis (spatial and temporal) of raw grey frames as text, for comparing platforms and
-// instruction sets: dump <grey.raw> <w> <h> <bits 8..16> <tradius> <opt> [consensus] [polarity]
+// instruction sets: dump <grey.raw> <w> <h> <bits 8..16> <tradius> <opt> [consensus] [polarity] [support] [sradius]
 // 8-bit samples are one byte, more bits two bytes (little endian). One line per frame: frame, kept, rejected, then
 // x0 y0 x1 y1 log10NFA width rejected for every segment (doubles as their 64-bit patterns in hex: the same
 // text on every platform).
@@ -41,7 +41,7 @@ class RawSource : public FrameSource {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc < 7 || argc > 9) return 2;
+  if (argc < 7 || argc > 11) return 2;
   Format f;
   f.width = std::atoi(argv[2]);
   f.height = std::atoi(argv[3]);
@@ -51,6 +51,8 @@ int main(int argc, char** argv) {
   p.opt = std::atoi(argv[6]);
   if (argc > 7) p.consensus = std::atof(argv[7]);
   if (argc > 8) p.polarity = std::atoi(argv[8]);
+  if (argc > 9) p.support = std::atoi(argv[9]);
+  if (argc > 10) p.sradius = std::atoi(argv[10]);
   const int bytes = f.bits > 8 ? 2 : 1;
   std::FILE* fp = std::fopen(argv[1], "rb");
   if (!fp) return 2;

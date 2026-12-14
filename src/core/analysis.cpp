@@ -410,7 +410,8 @@ Segments Analysis::process(int n, FrameSource& src, const Pin* pin) {
   for (const Segments& s : segs) ptrs.push_back(&s);
 
   Segments out = segs[size_t(n - win.lo)];
-  const std::vector<bool> rej = temporalReject(ptrs, motions, f_.width, win, p_, *k_);
+  std::vector<bool> rej = temporalReject(ptrs, motions, f_.width, win, p_, *k_);
+  if (p_.support > 0) supportReject(ptrs, win, p_, rej);
   for (size_t i = 0; i < out.size(); i++) out[i].rejected = rej[i];
   if (p_.consensus > 0) {
     Consensus c(f_, out, src.planes(n));

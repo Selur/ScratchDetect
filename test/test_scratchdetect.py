@@ -101,7 +101,7 @@ def test_invalid():
     bad = [dict(mode=3), dict(tradius=-1), dict(eps=20.0), dict(smed=0.0), dict(kappa=-1.0), dict(box=1),
            dict(maxangle=50.0), dict(minlen=0.0), dict(exclusion=-1), dict(mthresh=0.0), dict(scenecut=-2),
            dict(ecr=0.0), dict(maskpad=-1), dict(maskmode=2), dict(maskthr=300.0), dict(consensus=-1.0),
-           dict(polarity=2), dict(opt=6)]
+           dict(polarity=2), dict(support=-1), dict(sradius=0), dict(opt=6)]
     for kw in bad:
         try:
             core.scratchdetect.ScratchDetect(src, **kw)
@@ -303,6 +303,43 @@ def test_consensus():
         check(near(segments(f), 96.5), 'consensus: a permanent scratch over a moving scene kept')
 
 
+def test_support():
+    # Static shot with a pole in every frame, a scratch that is absent in every third frame, and a line that is in
+    # one frame only. Support in two other frames keeps the first two and removes the single one.
+    base = scene(30, 0, 3, pole=230, scratch=96, blink=3)
+
+    def once(n, f):
+        out = f.copy()
+        if n == 15:
+            a = np.asarray(out[0])
+            a[:, 160:162] = np.clip(a[:, 160:162].astype(int) - 20, 0, 255).astype(np.uint8)
+        return out
+
+    src = core.std.ModifyFrame(base, base, once)
+    off = core.scratchdetect.ScratchDetect(src, mode=2, tradius=12)
+    on = core.scratchdetect.ScratchDetect(src, mode=2, tradius=12, support=2, sradius=4)
+    with off.get_frame(15) as f, on.get_frame(15) as g:
+        before, kept = segments(f), segments(g)
+        check(near(before, 160.5) and near(before, 230.5), 'support: single line and pole found without the test')
+        check(not near(kept, 160.5), 'support: line of one frame removed')
+        check(near(kept, 230.5), 'support: pole of every frame kept')
+        check(g.props['ScratchRejected'] + len(kept) == len(before), 'support: kept + rejected')
+    for n in (1, 10, 28):
+        with on.get_frame(n) as g:
+            check(near(segments(g), 96.5), f'support frame {n}: scratch that comes and goes kept')
+    # The first frame has neighbours on one side only; a clip of one frame has none, and everything stays.
+    with on.get_frame(0) as g:
+        check(near(segments(g), 230.5), 'support: first frame of the shot')
+    with core.scratchdetect.ScratchDetect(src[15], mode=2, tradius=12, support=2).get_frame(0) as g:
+        check(near(segments(g), 160.5), 'support: a single frame keeps its detections')
+    # Same results in any request order.
+    ref = [(segments(f), f.props['ScratchRejected']) for f in on.frames()]
+    on2 = core.scratchdetect.ScratchDetect(src, mode=2, tradius=12, support=2, sradius=4)
+    order = np.random.default_rng(9).permutation(30).tolist()
+    res = {n: (segments(on2.get_frame(n)), on2.get_frame(n).props['ScratchRejected']) for n in order}
+    check([res[n] for n in range(30)] == ref, 'support: same result in random order')
+
+
 def test_scene_cuts():
     # Short static shot with a pole between two cuts (frame properties): the pole does not move, so only the scene
     # cut rule can reject it.
@@ -332,7 +369,7 @@ def test_instruction_sets():
     # Every instruction set this CPU runs gives the same properties as the C kernels (opt=0), with the temporal step.
     src = scene(40, 1, 3, pole=230, scratch=96)
     def props(opt):
-        sd = core.scratchdetect.ScratchDetect(src, mode=2, tradius=12, consensus=0.5, opt=opt)
+        sd = core.scratchdetect.ScratchDetect(src, mode=2, tradius=12, consensus=0.5, support=1, opt=opt)
         return [(segments(f), f.props['ScratchRejected'], f.props['ScratchCoverage']) for f in sd.frames()]
     ref = props(0)
     tested = 0
@@ -356,6 +393,7 @@ test_mask_and_mark()
 test_request_order()
 test_temporal()
 test_consensus()
+test_support()
 test_scene_cuts()
 test_instruction_sets()
 print('failures:', failures)

@@ -105,4 +105,42 @@ std::vector<bool> temporalReject(const std::vector<const Segments*>& segs, const
   return rejected;
 }
 
+namespace {
+
+// Same place in the frame: see supportReject.
+bool samePlace(const Segment& a, const Segment& b) {
+  constexpr double kTol = 3.0;
+  const double ay0 = a.y0, ay1 = a.y1, by0 = b.y0, by1 = b.y1;
+  const double y0 = std::max(ay0, by0), y1 = std::min(ay1, by1);
+  if (y1 - y0 < 0.5 * std::min(ay1 - ay0, by1 - by0)) return false;
+  const double sa = (double(a.x1) - double(a.x0)) / std::max(ay1 - ay0, 1e-9);
+  const double sb = (double(b.x1) - double(b.x0)) / std::max(by1 - by0, 1e-9);
+  const double d0 = std::fabs((double(a.x0) + sa * (y0 - ay0)) - (double(b.x0) + sb * (y0 - by0)));
+  const double d1 = std::fabs((double(a.x0) + sa * (y1 - ay0)) - (double(b.x0) + sb * (y1 - by0)));
+  return d0 <= kTol && d1 <= kTol;
+}
+
+}  // namespace
+
+void supportReject(const std::vector<const Segments*>& segs, const Window& win, const Params& p,
+                   std::vector<bool>& rejected) {
+  const Segments& own = *segs[size_t(win.ref - win.lo)];
+  const int ta = std::max(win.lo, win.ref - p.sradius), tb = std::min(win.hi, win.ref + p.sradius);
+  const int need = std::min(p.support, tb - ta);  // tb - ta other frames
+  if (need <= 0) return;
+  for (size_t i = 0; i < own.size(); i++) {
+    if (rejected[i]) continue;
+    int found = 0;
+    for (int t = ta; t <= tb && found < need; t++) {
+      if (t == win.ref) continue;
+      for (const Segment& s : *segs[size_t(t - win.lo)])
+        if (samePlace(own[i], s)) {
+          found++;
+          break;
+        }
+    }
+    if (found < need) rejected[i] = true;
+  }
+}
+
 }  // namespace sd

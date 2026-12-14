@@ -24,4 +24,12 @@ Affine toReference(const std::vector<Affine>& motions, int lo, int t, int r);
 std::vector<bool> temporalReject(const std::vector<const Segments*>& segs, const std::vector<Affine>& motions, int w,
                                  const Window& win, const Params& p, const KernelTable& k);
 
+// Temporal support: a scratch stays at its place on the film for several frames, a chance detection does not. Sets
+// rejected[i] for every segment of frame win.ref that has a matching segment in fewer than p.support of the other
+// frames within +-p.sradius of it (inside the window; where the shot has fewer frames, all of them). Two segments
+// match if their rows overlap by at least half of the shorter one and their centre lines are within 3 pixels at both
+// ends of the overlap. Every detection of the other frames counts, whatever the temporal step decides about it.
+void supportReject(const std::vector<const Segments*>& segs, const Window& win, const Params& p,
+                   std::vector<bool>& rejected);
+
 }  // namespace sd
