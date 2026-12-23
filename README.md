@@ -23,6 +23,31 @@ in Films", IEEE Transactions on Image Processing 23(3), 2014
 The temporal window stays inside the shot (it never crosses a scene cut and is shifted at shot borders), and
 results per frame are cached, so each source frame is analysed once however many windows contain it.
 
+Dotted lines show which parameter controls which step (`tradius=0` skips the temporal steps; `box` also sets the
+area `kappa` averages over):
+
+```mermaid
+flowchart TD
+    P1(["smed, savg, kappa"]) -.-> PIX
+    IN["Luma of each frame<br/>in the window"] --> PIX["Find pixels that stand out"]
+    PIX --> SEG["Group them into<br/>near-vertical segments"]
+    IN --> MOT["Estimate the scene motion"]
+    SEG --> REJ["Reject segments that<br/>move with the scene"]
+    MOT --> REJ
+    REJ --> SUP["Reject segments without<br/>support in nearby frames<br/>(off by default)"]
+    SUP --> CON["Reject segments that<br/>never change<br/>(off by default)"]
+    CON --> OUT["Mask, marked source or<br/>frame properties only"]
+
+    P0(["tradius, ecr"]) -.-> IN
+    P2(["maxangle, minlen,<br/>exclusion, polarity"]) -.-> SEG
+    P3(["eps, box"]) -.-> SEG
+    P3 -.-> REJ
+    P4(["mthresh, tmaxangle,<br/>scenecut"]) -.-> REJ
+    P5(["support, sradius"]) -.-> SUP
+    P6(["consensus"]) -.-> CON
+    P7(["mode, maskpad,<br/>maskmode, maskthr"]) -.-> OUT
+```
+
 This is an independent implementation written from the paper; it differs from it in these places: a noise-aware pixel
 threshold (`kappa`), optional tests for detections that never change (`consensus`) or that appear in one frame only
 (`support`), and a temporal window of ±`tradius` frames around each frame instead of one pass over the whole
